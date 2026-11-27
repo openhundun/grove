@@ -68,7 +68,8 @@ fn unchanged_rows(rows: &mut Vec<Shown>, stretch: usize, lines: &[DiffLine], lay
     }));
 }
 
-pub(super) fn shown(stretches: &[Stretch], layout: DiffLayout, open: &[usize]) -> Vec<Shown> {
+/// `headers` paints the hunk range rows; a fully expanded diff drops them so the source reads as one file.
+pub(super) fn shown(stretches: &[Stretch], layout: DiffLayout, open: &[usize], headers: bool) -> Vec<Shown> {
     let mut rows = Vec::new();
     for (ix, stretch) in stretches.iter().enumerate() {
         match stretch {
@@ -77,7 +78,9 @@ pub(super) fn shown(stretches: &[Stretch], layout: DiffLayout, open: &[usize]) -
                     Stretch::Folded(lines) => Some((previous, lines)),
                     Stretch::Hunk { .. } => None,
                 });
-                rows.push(Shown::Header(ix, header.clone(), preceding.map(|(previous, lines)| Fold::new(previous, lines, open))));
+                if headers {
+                    rows.push(Shown::Header(ix, header.clone(), preceding.map(|(previous, lines)| Fold::new(previous, lines, open))));
+                }
                 if let Some((previous, lines)) = preceding.filter(|(previous, _)| open.contains(previous)) {
                     unchanged_rows(&mut rows, previous, lines, layout);
                 }
@@ -117,10 +120,6 @@ pub(super) fn colors_of(text: &str, syntax: Option<&Syntax>, cx: &App) -> Vec<(R
 }
 
 /// A line colored as its file reads, changed words washed.
-pub(super) fn code(line: &DiffLine, colors: &Palette, syntax: Option<&Syntax>, cx: &App) -> StyledText {
-    code_highlighted(line, colors, colors_of(&line.text, syntax, cx))
-}
-
 pub(super) fn code_highlighted(line: &DiffLine, colors: &Palette, mut styles: Vec<(Range<usize>, HighlightStyle)>) -> StyledText {
     let (_, word) = washes(line.kind, colors);
     styles.extend(
@@ -258,8 +257,8 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(fold_list.len(), 3);
         for layout in [DiffLayout::Unified, DiffLayout::Split] {
-            let closed = super::shown(&stretch_list, layout, &[]);
-            let expanded = super::shown(&stretch_list, layout, &fold_list);
+            let closed = super::shown(&stretch_list, layout, &[], true);
+            let expanded = super::shown(&stretch_list, layout, &fold_list, true);
             let controls = |row_list: &[Shown]| {
                 row_list
                     .iter()
@@ -284,11 +283,34 @@ mod tests {
         use super::Shown;
         let stretch_list = super::super::diff::diff("one\ntwo\n", "one\ntwo\n", 0);
         for layout in [DiffLayout::Unified, DiffLayout::Split] {
-            let closed = super::shown(&stretch_list, layout, &[]);
-            let expanded = super::shown(&stretch_list, layout, &[0]);
+            let closed = super::shown(&stretch_list, layout, &[], true);
+            let expanded = super::shown(&stretch_list, layout, &[0], true);
             assert_eq!(closed.len(), 1);
             assert_eq!(expanded.len(), 3);
             assert!(matches!(&expanded[0], Shown::Fold(fold) if fold.stretch == 0 && fold.expanded && fold.description.as_ref() == "Unchanged −1–2 +1–2 · 2 lines"));
+        }
+    }
+
+    #[test]
+    fn hidden_hunk_headers_leave_only_source_rows_when_every_context_is_open() {
+        use super::DiffLayout;
+        use super::Shown;
+        use super::Stretch;
+        let old = (1..=30).map(|number| format!("line {number}\n")).collect::<String>();
+        let new = old.replacen("line 10\n", "new 10\n", 1).replacen("line 20\n", "new 20\n", 1);
+        let stretch_list = super::super::diff::diff(&old, &new, 1);
+        let fold_list = stretch_list
+            .iter()
+            .enumerate()
+            .filter_map(|(index, stretch)| matches!(stretch, Stretch::Folded(_)).then_some(index))
+            .collect::<Vec<_>>();
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let expanded = super::shown(&stretch_list, layout, &fold_list, false);
+            // Every source row survives; only hunk range rows disappear.
+            assert!(expanded.iter().all(|row| !matches!(row, Shown::Header(..))));
+            let header_count = stretch_list.iter().filter(|stretch| matches!(stretch, Stretch::Hunk { .. })).count();
+            let with_headers = super::shown(&stretch_list, layout, &fold_list, true);
+            assert_eq!(with_headers.len(), expanded.len() + header_count);
         }
     }
 }

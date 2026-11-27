@@ -146,7 +146,7 @@ fn github_style(typography: &Typography) -> TextViewStyle {
         .with_foreground(rgb(FOREGROUND).into())
         .with_muted_foreground(rgb(MUTED).into())
         .with_link(rgb(LINK).into())
-        .with_selection(rgba(0x0969da33).into())
+        .with_selection(rgba(0x0969da40).into())
         .with_border(rgb(BORDER).into())
         .with_code_background(rgb(CODE_BACKGROUND).into())
         .with_paragraph_gap(rems(1.))

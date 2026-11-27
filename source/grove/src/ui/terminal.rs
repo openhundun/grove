@@ -78,11 +78,7 @@ impl Grove {
             }
             match event {
                 TerminalEvent::Exited(_) => this.close_terminal(workspace_id, session_id, window, cx),
-                TerminalEvent::Title(title) => {
-                    if session.observe_title(title.clone(), cx) {
-                        cx.notify();
-                    }
-                }
+                TerminalEvent::Title(title) if session.observe_title(title.clone(), cx) => cx.notify(),
                 _ => {}
             }
         });

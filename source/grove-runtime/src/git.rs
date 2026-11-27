@@ -82,6 +82,16 @@ pub fn discover(root: &Path) -> Result<WorkspaceSnapshot, String> {
             continue;
         }
         let path = worktree_list[0].path.clone();
+        if let Ok(track_map) = branch_track_map(&path) {
+            for worktree in &mut worktree_list {
+                if let Some(branch) = &worktree.branch
+                    && let Some((ahead, behind)) = track_map.get(branch)
+                {
+                    worktree.ahead = Some(*ahead);
+                    worktree.behind = Some(*behind);
+                }
+            }
+        }
         let workspace_root = worktree_list.iter().any(|worktree| worktree.path == root);
         let name = if workspace_root {
             root.file_name().unwrap_or_default().to_string_lossy().into_owned()
@@ -104,7 +114,7 @@ fn parse_worktrees(byte_list: &[u8]) -> Vec<WorktreeSnapshot> {
             if let Some(worktree) = current.take() {
                 worktree_list.push(worktree);
             }
-            current = Some(WorktreeSnapshot { path: path_from_git_bytes(path), branch: None, head: None, locked: false });
+            current = Some(WorktreeSnapshot { path: path_from_git_bytes(path), branch: None, head: None, locked: false, ahead: None, behind: None });
         } else if let Some(worktree) = &mut current {
             if let Some(head) = field.strip_prefix(b"HEAD ")
                 && !head.iter().all(|byte| *byte == b'0')
@@ -123,6 +133,30 @@ fn parse_worktrees(byte_list: &[u8]) -> Vec<WorktreeSnapshot> {
         worktree_list.push(worktree);
     }
     worktree_list
+}
+
+/// Each local branch's distance to its upstream, from Git's own tracking count.
+fn branch_track_map(path: &Path) -> Result<BTreeMap<String, (usize, usize)>, String> {
+    let raw = run(path, &["for-each-ref", "--format=%(refname:short)%00%(upstream:track)", "refs/heads"])?;
+    let mut track_map = BTreeMap::new();
+    for line in text(raw)?.lines() {
+        let Some((branch, track)) = line.split_once('\0') else { continue };
+        let Some(inner) = track.trim().strip_prefix('[').and_then(|track| track.strip_suffix(']')) else {
+            continue;
+        };
+        let (mut ahead, mut behind) = (0usize, 0usize);
+        for part in inner.split(',') {
+            let part = part.trim();
+            if let Some(value) = part.strip_prefix("ahead ") {
+                ahead = value.parse().map_err(|_| "invalid Git ahead count")?;
+            }
+            if let Some(value) = part.strip_prefix("behind ") {
+                behind = value.parse().map_err(|_| "invalid Git behind count")?;
+            }
+        }
+        track_map.insert(branch.to_owned(), (ahead, behind));
+    }
+    Ok(track_map)
 }
 
 pub fn worktree(root: &Path, path: &Path) -> Result<WorktreeData, String> {
@@ -235,7 +269,7 @@ fn commits(path: &Path) -> Result<Vec<CommitSummary>, String> {
             "--topo-order",
             "--no-show-signature",
             "--format=%H%x00%P%x00%an%x00%ad%x00%s%x00",
-            "--date=short",
+            "--date=format-local:%Y-%m-%d %H:%M:%S",
             "HEAD",
             "--",
         ],
@@ -549,6 +583,7 @@ fn parse_blame(input: &mut impl BufRead, source: &str) -> Result<Vec<BlameLine>,
         let mut author = None;
         let mut summary = None;
         let mut time = None;
+        let mut timezone = 0i32;
         loop {
             if !read_blame_line(input, &mut buffer)? {
                 return Err("Incomplete Git blame line record".into());
@@ -569,6 +604,8 @@ fn parse_blame(input: &mut impl BufRead, source: &str) -> Result<Vec<BlameLine>,
                 summary = Some(std::str::from_utf8(value).map_err(|_| "Git blame summary is not UTF-8")?.to_owned());
             } else if let Some(value) = buffer.strip_prefix(b"author-time ") {
                 time = Some(std::str::from_utf8(value).ok().and_then(|value| value.parse::<i64>().ok()).ok_or("Invalid Git blame author time")?);
+            } else if let Some(value) = buffer.strip_prefix(b"author-tz ") {
+                timezone = parse_commit_timezone(value)?;
             }
         }
         blame_list.push(BlameLine {
@@ -577,6 +614,7 @@ fn parse_blame(input: &mut impl BufRead, source: &str) -> Result<Vec<BlameLine>,
             author: author.ok_or("Missing Git blame author")?,
             summary: summary.ok_or("Missing Git blame summary")?,
             time: time.ok_or("Missing Git blame author time")?,
+            timezone,
             uncommitted,
         });
     }
@@ -585,6 +623,22 @@ fn parse_blame(input: &mut impl BufRead, source: &str) -> Result<Vec<BlameLine>,
     }
     Ok(blame_list)
 }
+/// A Git timezone field such as `+0800` as minutes east of UTC.
+fn parse_commit_timezone(value: &[u8]) -> Result<i32, String> {
+    let value = std::str::from_utf8(value).map_err(|_| "Git blame timezone is not UTF-8")?;
+    let (sign, digits) = match value.as_bytes().first() {
+        Some(b'+') => (1, &value[1..]),
+        Some(b'-') => (-1, &value[1..]),
+        _ => return Err("Invalid Git blame timezone".into()),
+    };
+    if digits.len() != 4 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("Invalid Git blame timezone".into());
+    }
+    let hour = digits[..2].parse::<i32>().map_err(|_| "Invalid Git blame timezone")?;
+    let minute = digits[2..].parse::<i32>().map_err(|_| "Invalid Git blame timezone")?;
+    Ok(sign * (hour * 60 + minute))
+}
+
 fn blob(path: &Path, mut prefix: OsString, file: &Path) -> FileContent {
     prefix.push(file);
     let size = match output(path, &[OsStr::new("cat-file"), OsStr::new("-s"), &prefix]).and_then(checked).and_then(text) {

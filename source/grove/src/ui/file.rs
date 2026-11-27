@@ -1,5 +1,8 @@
 use super::*;
 use crate::workspace_state::ListPanelState;
+use ely_core::menus::ContextMenu;
+use ely_core::menus::Menu;
+use ely_core::menus::MenuItem;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
@@ -118,6 +121,34 @@ impl FileTree {
         }
     }
 
+    /// Whether every directory in the tree is folded; a tree without directories counts as folded.
+    pub(super) fn all_collapsed(&self, panel: &ListPanelState) -> bool {
+        self.node_list
+            .iter()
+            .filter(|node| matches!(node.kind, FileTreeNodeKind::Directory { .. }))
+            .all(|node| panel.is_collapsed(&self.scope, &node.path))
+    }
+
+    /// Folds or unfolds every directory in the tree.
+    pub(super) fn set_all_collapsed(&self, panel: &mut ListPanelState, collapsed: bool) {
+        for node in &self.node_list {
+            if matches!(node.kind, FileTreeNodeKind::Directory { .. }) {
+                panel.set_collapsed(&self.scope, &node.path, collapsed);
+            }
+        }
+    }
+
+    /// Folds or unfolds a directory node and its descendants.
+    pub(super) fn set_subtree_collapsed(&self, node_index: usize, panel: &mut ListPanelState, collapsed: bool) {
+        let Some(node) = self.node_list.get(node_index) else { return };
+        let FileTreeNodeKind::Directory { subtree_end } = node.kind else { return };
+        for nested in &self.node_list[node_index..subtree_end] {
+            if matches!(nested.kind, FileTreeNodeKind::Directory { .. }) {
+                panel.set_collapsed(&self.scope, &nested.path, collapsed);
+            }
+        }
+    }
+
     fn rows<'a>(&'a self, panel: &'a ListPanelState) -> FileTreeRows<'a> {
         FileTreeRows { tree: self, panel, next: 0, match_index: None }
     }
@@ -174,6 +205,12 @@ impl<'a> Iterator for FileTreeRows<'a> {
     }
 }
 
+fn copy_path_item(label: &'static str, text: String) -> MenuItem {
+    MenuItem::new(label).on_click(move |_, cx: &mut App| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+    })
+}
+
 impl Grove {
     pub(super) fn files(&self, cx: &mut Context<Self>) -> AnyElement {
         let workspace = self.active;
@@ -199,6 +236,23 @@ impl Grove {
             h_flex()
                 .tab_group()
                 .flex_shrink_0()
+                .when(tree, |tab_group| {
+                    // One slot, two looks: unfold when everything is folded, fold otherwise.
+                    let all_collapsed = file_tree.all_collapsed(panel);
+                    tab_group.child(
+                        self.icon_button(
+                            if is_files { "files-fold-all" } else { "changes-fold-all" },
+                            if all_collapsed { IconName::UnfoldVertical } else { IconName::FoldVertical },
+                            if all_collapsed {
+                                format!("Expand every directory in {title}")
+                            } else {
+                                format!("Collapse every directory in {title}")
+                            },
+                        )
+                        .toggled(!all_collapsed)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_file_tree_collapsed(workspace, is_files, cx))),
+                    )
+                })
                 .child(
                     self.icon_button(
                         if is_files { "files-layout" } else { "changes-layout" },
@@ -230,7 +284,7 @@ impl Grove {
                     .selected(self.state().file == FileSelection::Message)
                     .h(px(row_height))
                     .flex_shrink_0()
-                    .pl(px(if tree { 24. } else { 8. }))
+                    .pl(px(8.))
                     .pr(px(8.))
                     .py_0()
                     .rounded_none()
@@ -261,55 +315,90 @@ impl Grove {
                     .into_any_element(),
             );
         }
-        for (node_index, node) in file_tree.rows(panel) {
+        let row_entry_list: Vec<(usize, &FileTreeNode)> = file_tree.rows(panel).collect();
+        for (position, (node_index, node)) in row_entry_list.iter().enumerate() {
+            let (node_index, node) = (*node_index, *node);
+            // Guides sit at each ancestor's icon centre; a level stops at this row's middle when
+            // the subtree below it ends.
+            let next_depth = row_entry_list.get(position + 1).map(|(_, next)| next.depth);
+            // Row-local icon grid: 2px selection border + 8px inset + icon centre.
+            let icon_centre = |level: usize| 2. + 8. + level as f32 * indent_size + 6.;
+            let guide_list: Vec<(f32, bool)> = (0..node.depth).map(|level| (icon_centre(level), next_depth.is_some_and(|next| next > level))).collect();
+            let stub_x = matches!(node.kind, FileTreeNodeKind::Directory { .. })
+                .then(|| next_depth.filter(|next| *next > node.depth))
+                .flatten()
+                .map(|_| icon_centre(node.depth));
+            let guide = if tree {
+                tree_guide(guide_list, stub_x, 2. + 8. + node.depth as f32 * indent_size)
+            } else {
+                div().into_any_element()
+            };
             match node.kind {
                 FileTreeNodeKind::Directory { .. } => {
                     let collapsed = node.is_collapsed(&file_tree.scope, panel);
+                    let absolute_path = file_tree.scope.join(&node.path);
+                    let absolute = absolute_path.to_string_lossy().into_owned();
+                    let relative = node.path.to_string_lossy().into_owned();
+                    let workspace_relative = crate::paths::workspace_relative(&self.view().root, &absolute_path).filter(|workspace| workspace != &relative);
+                    let expand_owner = cx.weak_entity();
+                    let collapse_owner = cx.weak_entity();
+                    let mut dir_menu = Menu::new().item(copy_path_item("Copy Directory Path", relative));
+                    if let Some(workspace_relative) = workspace_relative {
+                        dir_menu = dir_menu.item(copy_path_item("Copy Workspace Path", workspace_relative));
+                    }
+                    let dir_menu = dir_menu
+                        .item(copy_path_item("Copy Absolute Path", absolute))
+                        .separator()
+                        .item(MenuItem::new("Expand Subtree").on_click(move |_, cx| {
+                            let _ = expand_owner.update(cx, |this, cx| this.set_file_subtree_collapsed(workspace, is_files, node_index, false, cx));
+                        }))
+                        .item(MenuItem::new("Collapse Subtree").on_click(move |_, cx| {
+                            let _ = collapse_owner.update(cx, |this, cx| this.set_file_subtree_collapsed(workspace, is_files, node_index, true, cx));
+                        }));
                     row_list.push(
-                        ListItem::new(("dir", node_index))
-                            .accessibility_label(node.display.clone())
-                            .role(Role::TreeItem)
-                            .aria_level(node.depth + 1)
-                            .aria_expanded(!collapsed)
-                            .tab_index(0)
-                            .h(px(row_height))
+                        ContextMenu::new(("dir-menu", node_index), dir_menu)
+                            .w_full()
                             .flex_shrink_0()
-                            .pl(px(8. + node.depth as f32 * indent_size))
-                            .pr(px(8.))
-                            .py_0()
-                            .rounded_none()
-                            .overflow_hidden()
-                            .border_l_2()
-                            .border_color(rgba(0x00000000))
                             .child(
-                                h_flex()
-                                    .min_w_0()
-                                    .gap(px(4.))
-                                    .refine_style(&typography.style())
-                                    .child(
-                                        h_flex()
-                                            .flex_shrink_0()
-                                            .gap(px(2.))
-                                            .child(div().flex().w(px(14.)).items_center().justify_center().flex_shrink_0().child(icon_view(
-                                                if collapsed { IconName::ChevronRight } else { IconName::ChevronDown },
-                                                12.,
-                                                MUTED,
-                                            )))
-                                            .child(div().flex_shrink_0().child(icon::folder(&node.path, !collapsed, false, 12.))),
-                                    )
-                                    .child(div().flex_shrink_0().whitespace_nowrap().child(node.name.clone())),
+                                div().w_full().flex_shrink_0().child(
+                                    ListItem::new(("dir", node_index))
+                                        .accessibility_label(node.display.clone())
+                                        .role(Role::TreeItem)
+                                        .aria_level(node.depth + 1)
+                                        .aria_expanded(!collapsed)
+                                        .tab_index(0)
+                                        .h(px(row_height))
+                                        .flex_shrink_0()
+                                        .pl(px(8. + node.depth as f32 * indent_size))
+                                        .pr(px(8.))
+                                        .py_0()
+                                        .rounded_none()
+                                        .overflow_hidden()
+                                        .border_l_2()
+                                        .border_color(rgba(0x00000000))
+                                        // Guides sit between the row background and its icons.
+                                        .child(guide)
+                                        .child(
+                                            h_flex()
+                                                .min_w_0()
+                                                .gap(px(4.))
+                                                .refine_style(&typography.style())
+                                                .child(div().flex_shrink_0().child(icon::folder(&node.path, !collapsed, false, 12.)))
+                                                .child(div().flex_shrink_0().whitespace_nowrap().child(node.name.clone())),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| this.fold_directory(workspace, is_files, node_index, None, cx)))
+                                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                            let collapsed = match event.keystroke.key.as_str() {
+                                                "enter" | "space" => None,
+                                                "left" => Some(true),
+                                                "right" => Some(false),
+                                                _ => return,
+                                            };
+                                            this.fold_directory(workspace, is_files, node_index, collapsed, cx);
+                                            cx.stop_propagation();
+                                        })),
+                                ),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| this.fold_directory(workspace, is_files, node_index, None, cx)))
-                            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                let collapsed = match event.keystroke.key.as_str() {
-                                    "enter" | "space" => None,
-                                    "left" => Some(true),
-                                    "right" => Some(false),
-                                    _ => return,
-                                };
-                                this.fold_directory(workspace, is_files, node_index, collapsed, cx);
-                                cx.stop_propagation();
-                            }))
                             .into_any_element(),
                     );
                 }
@@ -336,31 +425,49 @@ impl Grove {
                         }
                         content = content.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(0x8a4b00)).child(change.status.to_string()));
                     }
+                    let absolute_path = file_tree.scope.join(&node.path);
+                    let absolute = absolute_path.to_string_lossy().into_owned();
+                    let relative = node.path.to_string_lossy().into_owned();
+                    let workspace_relative = crate::paths::workspace_relative(&self.view().root, &absolute_path).filter(|workspace| workspace != &relative);
+                    let mut file_menu = Menu::new().item(copy_path_item("Copy File Path", relative));
+                    if let Some(workspace_relative) = workspace_relative {
+                        file_menu = file_menu.item(copy_path_item("Copy Workspace Path", workspace_relative));
+                    }
+                    let file_menu = file_menu.item(copy_path_item("Copy Absolute Path", absolute));
                     row_list.push(
-                        ListItem::new(("file", index))
-                            .accessibility_label(node.display.clone())
-                            .role(if tree { Role::TreeItem } else { Role::ListBoxOption })
-                            .aria_level(if tree { node.depth + 1 } else { 1 })
-                            .aria_selected(selected)
-                            .tab_index(0)
-                            .selected(selected)
-                            .h(px(row_height))
+                        ContextMenu::new(("file-menu", index), file_menu)
+                            .w_full()
                             .flex_shrink_0()
-                            .py_0()
-                            .rounded_none()
-                            .overflow_hidden()
-                            .pl(px(if tree { 24. + node.depth as f32 * indent_size } else { 8. }))
-                            .pr(px(8.))
-                            .border_l_2()
-                            .border_color(rgb(if selected { ACCENT } else { BG }))
-                            .child(content)
-                            .on_click(cx.listener(move |this, _, _, cx| this.select_file(index, cx)))
-                            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    this.select_file(index, cx);
-                                    cx.stop_propagation();
-                                }
-                            }))
+                            .child(
+                                div().w_full().flex_shrink_0().child(
+                                    ListItem::new(("file", index))
+                                        .accessibility_label(node.display.clone())
+                                        .role(if tree { Role::TreeItem } else { Role::ListBoxOption })
+                                        .aria_level(if tree { node.depth + 1 } else { 1 })
+                                        .aria_selected(selected)
+                                        .tab_index(0)
+                                        .selected(selected)
+                                        .h(px(row_height))
+                                        .flex_shrink_0()
+                                        .py_0()
+                                        .rounded_none()
+                                        .overflow_hidden()
+                                        .pl(px(if tree { 8. + node.depth as f32 * indent_size } else { 8. }))
+                                        .pr(px(8.))
+                                        .border_l_2()
+                                        .border_color(rgb(if selected { ACCENT } else { BG }))
+                                        // Guides sit between the row background and its icons.
+                                        .child(guide)
+                                        .child(content)
+                                        .on_click(cx.listener(move |this, _, _, cx| this.select_file(index, cx)))
+                                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                                this.select_file(index, cx);
+                                                cx.stop_propagation();
+                                            }
+                                        })),
+                                ),
+                            )
                             .into_any_element(),
                     );
                 }
@@ -392,6 +499,29 @@ impl Grove {
                     .children(row_list),
             )
             .into_any_element()
+    }
+
+    fn toggle_file_tree_collapsed(&mut self, workspace: usize, is_files: bool, cx: &mut Context<Self>) {
+        let view = &mut self.workspace_list[workspace];
+        let (file_tree, panel) = if is_files {
+            (&view.files_tree, &mut view.state.files_panel)
+        } else {
+            (&view.changes_tree, &mut view.state.changes_panel)
+        };
+        let collapse = !file_tree.all_collapsed(panel);
+        file_tree.set_all_collapsed(panel, collapse);
+        cx.notify();
+    }
+
+    fn set_file_subtree_collapsed(&mut self, workspace: usize, is_files: bool, node_index: usize, collapsed: bool, cx: &mut Context<Self>) {
+        let view = &mut self.workspace_list[workspace];
+        let (file_tree, panel) = if is_files {
+            (&view.files_tree, &mut view.state.files_panel)
+        } else {
+            (&view.changes_tree, &mut view.state.changes_panel)
+        };
+        file_tree.set_subtree_collapsed(node_index, panel, collapsed);
+        cx.notify();
     }
 
     fn fold_directory(&mut self, workspace: usize, is_files: bool, node_index: usize, collapsed: Option<bool>, cx: &mut Context<Self>) {

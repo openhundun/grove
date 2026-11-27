@@ -12,16 +12,16 @@ version      = "0.2.0"
 
 [package.metadata.upstream]
 patch    = "Per-grid live typography and explicit PTY shutdown; fallible entity launch, owned PTY master and child PID expose the actual foreground process group; optional OSC titles distinguish program titles from ResetTitle and release process metadata on exit."
-revision = "01a2135e99bb52fb817b7b62198dbdd24022bcf8"
+revision = "627b3cd9b1efcbecfbd1527df6334ea0e7ba6bd9"
 
 [features]
 test-support = ["ely-core/test-support", "gpui/test-support", "gpui/leak-detection"]
 
 [dependencies]
 anyhow   = "1"
-ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "01a2135e99bb52fb817b7b62198dbdd24022bcf8", default-features = false }
+ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "627b3cd9b1efcbecfbd1527df6334ea0e7ba6bd9", default-features = false }
 futures  = "0.3"
-gpui     = { package = "gpui-pre", version = "=0.3.11", default-features = false }
+gpui     = { package = "gpui-pre", version = "=0.3.14", default-features = false }
 log      = "0.4"
 regex    = "1"
 vte      = { version = "0.15", default-features = false, features = ["std", "ansi"] }
@@ -29,10 +29,13 @@ web-time = "1.1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 alacritty_terminal = { version = "0.26", default-features = false }
-ely-editor         = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "01a2135e99bb52fb817b7b62198dbdd24022bcf8" }
+ely-editor         = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "627b3cd9b1efcbecfbd1527df6334ea0e7ba6bd9" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", default-features = false, features = ["std", "fs", "termios"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }

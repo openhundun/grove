@@ -236,7 +236,7 @@ impl CodeEditor {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .when(self.options.show_caret && current && focused, |code| code.bg(colors.hover))
+            .when(current && focused, |code| code.bg(colors.hover))
             .when(added, |code| code.bg(colors.success.opacity(0.08)))
             .children(selections)
             .children(guides)

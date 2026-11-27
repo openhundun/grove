@@ -110,6 +110,8 @@ pub(crate) struct Marks {
     pub hunks: Vec<DiffHunk>,
     pub git: Vec<(usize, GitMark)>,
     pub breakpoints: BTreeSet<usize>,
+    /// A line's attribution for a read-only preview gutter; empty hides the blame column.
+    pub blame: Vec<Option<SharedString>>,
     pub chat: Option<usize>,
     /// The owner's offsets; an edit over one drops it.
     pub anchors: Vec<Option<usize>>,
@@ -467,6 +469,7 @@ impl CodeEditor {
         self.buffer = Buffer::new(text);
         self.selections = vec![Selection::caret(0)];
         self.folded.clear();
+        self.marks.blame.clear();
         (self.marked, self.composing) = (None, None);
         anchors::clear(&mut self.marks);
         self.commit(before, false, cx);
@@ -544,6 +547,12 @@ impl CodeEditor {
         cx.notify();
     }
 
+    /// Attribution labels by line for a read-only preview gutter; the editor never edits blame.
+    pub fn set_blame(&mut self, blame: Vec<Option<SharedString>>, cx: &mut Context<Self>) {
+        self.marks.blame = blame;
+        cx.notify();
+    }
+
     /// Version control marks by line.
     pub fn set_git_marks(&mut self, marks: Vec<(usize, GitMark)>, cx: &mut Context<Self>) {
         self.marks.git = marks;
@@ -590,6 +599,7 @@ impl CodeEditor {
     pub(crate) fn restore(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         self.buffer = Buffer::new(snapshot.text);
         self.selections = snapshot.selections;
+        self.marks.blame.clear();
         self.marked = None;
         self.composing = None;
         anchors::clear(&mut self.marks);

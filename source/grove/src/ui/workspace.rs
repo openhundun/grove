@@ -289,15 +289,22 @@ impl Grove {
                     ),
             )
     }
+    /// The caret's line and column from the focused source editor, for the status bar.
+    fn cursor_position_label(&self, cx: &App) -> Option<String> {
+        let view = self.view();
+        let editor = match view.state.mode {
+            Mode::Files => view.file_key.as_ref().and_then(|key| view.file_map.get(key)).and_then(|file| file.editor.as_ref()),
+            Mode::Changes => match view.state.file {
+                FileSelection::Message => view.message_editor.as_ref(),
+                FileSelection::File(_) => None,
+            },
+        }?;
+        let (line, column) = editor.read(cx).position();
+        Some(format!("Ln {line}, Col {column}"))
+    }
+
     pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (memory_label, memory_accessibility_label) = match self.memory_bytes {
-            Some(bytes) => {
-                let label = format!("{:.1} MiB", bytes as f64 / (1024. * 1024.));
-                let accessibility_label = format!("Current process resident memory: {label}");
-                (label, accessibility_label)
-            }
-            None => ("— MiB".to_owned(), "Current process resident memory unavailable".to_owned()),
-        };
+        let position_label = self.cursor_position_label(cx);
         h_flex()
             .h(px(CHROME))
             .flex_shrink_0()
@@ -320,15 +327,9 @@ impl Grove {
                         })),
                 ),
             )
+            .children(position_label.map(|label| div().id("cursor-position").role(Role::Label).pl(px(4.)).text_color(rgb(MUTED)).child(label)))
             .child(div().flex_1())
-            .child(
-                div()
-                    .id("process-memory")
-                    .role(Role::Label)
-                    .aria_label(memory_accessibility_label)
-                    .text_color(rgb(META))
-                    .child(memory_label),
-            )
+            .child(self.memory_meter.clone())
     }
 }
 

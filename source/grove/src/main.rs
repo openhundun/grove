@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
+mod fs_watch;
 mod icon;
 mod patch_view;
+mod paths;
 mod settings;
 mod terminal_session;
 mod ui;
@@ -60,7 +62,7 @@ fn main() {
         })
         .detach();
         let mut options = TitleBar::window_options();
-        options.window_bounds = Some(WindowBounds::centered(size(px(1440.), px(960.)), cx));
+        options.window_bounds = Some(WindowBounds::centered(None, size(px(1440.), px(960.)), cx));
         options.window_min_size = Some(size(px(960.), px(620.)));
         if let Some(titlebar) = options.titlebar.as_mut() {
             titlebar.title = Some("Grove".into());

@@ -8,6 +8,10 @@ pub struct WorktreeSnapshot {
     pub branch: Option<String>,
     pub head: Option<String>,
     pub locked: bool,
+    /// Commits ahead of the branch's upstream, when it has one and the count is known.
+    pub ahead: Option<usize>,
+    /// Commits behind the branch's upstream, when it has one and the count is known.
+    pub behind: Option<usize>,
 }
 impl WorktreeSnapshot {
     pub fn label(&self) -> String {
@@ -96,6 +100,8 @@ pub struct BlameLine {
     pub author: String,
     pub summary: String,
     pub time: i64,
+    /// The author's offset from UTC in minutes, so the gutter can show their local date.
+    pub timezone: i32,
     pub uncommitted: bool,
 }
 

@@ -31,13 +31,27 @@ pub(crate) enum Cell {
     Blank,
 }
 
+/// Columns an attribution label spans in a preview gutter.
+const BLAME_COLUMNS: usize = 22;
+
 impl CodeEditor {
-    /// Columns the gutter spans: a slot for a breakpoint or a problem, the number, a fold chevron and the git bar.
+    /// Columns the gutter spans: attribution, a breakpoint slot, the number, a fold chevron and the git bar.
     pub(crate) fn gutter_columns(&self) -> usize {
-        match self.options.numbers {
+        let numbers = match self.options.numbers {
             LineNumbers::Hidden => 5,
             _ => self.digits() + 6,
-        }
+        };
+        numbers + self.blame_columns()
+    }
+
+    /// Columns attribution takes; none unless the owner set blame labels.
+    fn blame_columns(&self) -> usize {
+        if self.marks.blame.is_empty() { 0 } else { BLAME_COLUMNS }
+    }
+
+    /// One line's attribution, when the owner provided it.
+    fn blame_label(&self, line: usize) -> Option<SharedString> {
+        self.marks.blame.get(line).cloned().flatten()
     }
 
     /// Columns the numbers take: none when hidden.
@@ -100,6 +114,7 @@ impl CodeEditor {
             .h_full()
             .flex()
             .items_center()
+            .bg(colors.sunken)
             .text_color(colors.fg_subtle);
         let line = match cell {
             Cell::Line(line) => line,
@@ -114,6 +129,18 @@ impl CodeEditor {
         };
         let current = self.buffer.line_of(self.primary().head) == line;
         let breakpoint = self.marks.breakpoints.contains(&line);
+        let blame = self.blame_columns().gt(&0).then(|| {
+            div()
+                .flex_none()
+                .h_full()
+                .w(advance * self.blame_columns() as f32)
+                .pl(advance)
+                .pr(advance)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_color(colors.fg_subtle)
+                .children(self.blame_label(line))
+        });
         let slot = match (breakpoint, self.worst(line)) {
             (true, _) => div().size(advance * 1.1).rounded_full().bg(colors.danger).into_any_element(),
             (false, Some(severity)) => Icon::new(severity.icon()).size(IconSize::Xs).color(severity.color(&colors)).into_any_element(),
@@ -134,41 +161,42 @@ impl CodeEditor {
         let toggle = entity.clone();
         let git = self.git_color(line, cx);
         let number = self.number(line);
-        base.child(
-            frame()
-                .id(("breakpoint", line))
-                .w(advance * 2.0)
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    window.prevent_default();
-                    entity.update(cx, |editor, cx| editor.toggle_breakpoint(line, cx));
-                })
-                .child(slot),
-        )
-        .when(digits > 0, |gutter| {
-            gutter.child(
-                div()
-                    .w(advance * digits as f32)
-                    .text_right()
-                    // Snapped to device pixels, the box can run short.
-                    .whitespace_nowrap()
-                    .when(current, |number| number.text_color(colors.fg))
-                    .child(number),
-            )
-        })
-        .child(
-            frame()
-                .id(("chevron", line))
-                .w(advance * 2.0)
-                .when(opens, |slot| {
-                    slot.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, window, cx| {
+        base.children(blame)
+            .child(
+                frame()
+                    .id(("breakpoint", line))
+                    .w(advance * 2.0)
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         window.prevent_default();
-                        toggle.update(cx, |editor, cx| editor.toggle_fold(line, cx));
+                        entity.update(cx, |editor, cx| editor.toggle_breakpoint(line, cx));
                     })
-                })
-                .children(chevron),
-        )
-        .child(div().flex_none().w_0p5().h_full().when_some(git, |bar, color| bar.bg(color)))
-        .into_any_element()
+                    .child(slot),
+            )
+            .when(digits > 0, |gutter| {
+                gutter.child(
+                    div()
+                        .w(advance * digits as f32)
+                        .text_right()
+                        // Snapped to device pixels, the box can run short.
+                        .whitespace_nowrap()
+                        .when(current, |number| number.text_color(colors.fg))
+                        .child(number),
+                )
+            })
+            .child(
+                frame()
+                    .id(("chevron", line))
+                    .w(advance * 2.0)
+                    .when(opens, |slot| {
+                        slot.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            window.prevent_default();
+                            toggle.update(cx, |editor, cx| editor.toggle_fold(line, cx));
+                        })
+                    })
+                    .children(chevron),
+            )
+            .child(div().flex_none().w_0p5().h_full().when_some(git, |bar, color| bar.bg(color)))
+            .into_any_element()
     }
 }

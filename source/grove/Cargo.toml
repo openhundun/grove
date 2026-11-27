@@ -13,5 +13,7 @@ grove-core     = { workspace = true }
 grove-platform = { workspace = true }
 grove-runtime  = { workspace = true }
 markdown       = { workspace = true }
+notify         = { workspace = true }
 rust-embed     = { workspace = true }
 serde_json     = { workspace = true }
+smol           = { workspace = true }

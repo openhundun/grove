@@ -1,7 +1,24 @@
 //! Tree roots and worktrees share control columns; nesting offsets the entire child node.
 
 use super::*;
+use ely_core::menus::ContextMenu;
+use ely_core::menus::Menu;
+use ely_core::menus::MenuItem;
 use std::path::Path;
+
+/// Upstream distance colors: additions ahead read as progress, commits behind as a pull.
+const AHEAD_COLOR: u32 = 0x1a7f37;
+const BEHIND_COLOR: u32 = 0xb42318;
+
+fn copy_path_item(label: &'static str, text: String) -> MenuItem {
+    MenuItem::new(label).on_click(move |_, cx: &mut App| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+    })
+}
+
+fn worktree_track(worktree: &WorktreeSnapshot) -> (Option<usize>, Option<usize>) {
+    (worktree.ahead.filter(|ahead| *ahead > 0), worktree.behind.filter(|behind| *behind > 0))
+}
 
 impl Grove {
     pub(super) fn repositories(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -10,10 +27,25 @@ impl Grove {
         let tree = panel.tree;
         let typography = &self.settings.repositories;
         let row_height = typography.row_height().max(18.);
+        let workspace_root = self.view().root.clone();
+        let owner = cx.weak_entity();
         let head = self.chrome("Repositories").child(div().flex_1()).child(
             h_flex()
                 .tab_group()
                 .flex_shrink_0()
+                .when(tree, |tab_group| {
+                    // One slot, two looks: unfold when every repository is folded, fold otherwise.
+                    let all_collapsed = self.repositories_all_collapsed();
+                    tab_group.child(
+                        self.icon_button(
+                            "repositories-fold-all",
+                            if all_collapsed { IconName::UnfoldVertical } else { IconName::FoldVertical },
+                            if all_collapsed { "Expand every repository" } else { "Collapse every repository" },
+                        )
+                        .toggled(!all_collapsed)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_repositories_collapsed(workspace, cx))),
+                    )
+                })
                 .child(
                     self.icon_button(
                         "repositories-layout",
@@ -43,154 +75,197 @@ impl Grove {
                 {
                     continue;
                 }
+                let visible_worktree_list: Vec<(usize, &WorktreeSnapshot)> = repo
+                    .worktree_list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, worktree)| repo_matches || panel.matches_query(worktree.path.to_string_lossy().as_ref()) || panel.matches_query(&worktree.label()))
+                    .collect();
                 if tree {
                     let collapsed = panel.is_collapsed(Path::new(""), &repo.common_dir);
+                    let repo_path = repo.path.to_string_lossy().into_owned();
+                    let workspace_relative = crate::paths::workspace_relative(&workspace_root, &repo.path);
+                    let expand_menu = owner.clone();
+                    let collapse_menu = owner.clone();
+                    let mut repo_menu = Menu::new().item(copy_path_item("Copy Repository Path", repo_path));
+                    if let Some(workspace_relative) = workspace_relative {
+                        repo_menu = repo_menu.item(copy_path_item("Copy Workspace Path", workspace_relative));
+                    }
+                    let repo_menu = repo_menu
+                        .separator()
+                        .item(MenuItem::new("Expand Every Repository").on_click(move |_, cx| {
+                            let _ = expand_menu.update(cx, |this, cx| this.set_all_repositories_collapsed(workspace, false, cx));
+                        }))
+                        .item(MenuItem::new("Collapse Every Repository").on_click(move |_, cx| {
+                            let _ = collapse_menu.update(cx, |this, cx| this.set_all_repositories_collapsed(workspace, true, cx));
+                        }));
                     row_list.push(
-                        ListItem::new(("repo", repo_index))
-                            .accessibility_label(format!("{} · {}", repo.path.display(), repo.common_dir.display()))
-                            .role(Role::TreeItem)
-                            .aria_level(1)
-                            .aria_expanded(!collapsed)
-                            .tab_index(0)
-                            .h(px(row_height))
+                        ContextMenu::new(("repo-menu", repo_index), repo_menu)
+                            .w_full()
                             .flex_shrink_0()
-                            .px(px(8.))
-                            .py_0()
-                            .rounded_none()
-                            .overflow_hidden()
-                            .border_l_2()
-                            .border_color(rgba(0x00000000))
                             .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap(px(4.))
-                                    .items_center()
-                                    .refine_style(&typography.style())
-                                    .child(
-                                        h_flex()
-                                            .flex_shrink_0()
-                                            .gap(px(2.))
-                                            .child(div().flex().w(px(14.)).items_center().justify_center().flex_shrink_0().child(icon_view(
-                                                if collapsed { IconName::ChevronRight } else { IconName::ChevronDown },
-                                                12.,
-                                                MUTED,
-                                            )))
-                                            .child(div().flex_shrink_0().child(icon::folder(&repo.path, !collapsed, repo.workspace_root, 12.))),
-                                    )
-                                    .child(div().flex_shrink_0().whitespace_nowrap().child(repo.name.clone()))
-                                    .when(repo.workspace_root, |this| {
-                                        this.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .whitespace_nowrap()
-                                                .px(px(4.))
-                                                .border_1()
-                                                .border_color(rgb(BORDER))
-                                                .text_color(rgb(META))
-                                                .child("Workspace"),
+                                div().w_full().flex_shrink_0().child(
+                                    ListItem::new(("repo", repo_index))
+                                        .accessibility_label(format!("{} · {}", repo.path.display(), repo.common_dir.display()))
+                                        .role(Role::TreeItem)
+                                        .aria_level(1)
+                                        .aria_expanded(!collapsed)
+                                        .tab_index(0)
+                                        .h(px(row_height))
+                                        .flex_shrink_0()
+                                        .px(px(8.))
+                                        .py_0()
+                                        .rounded_none()
+                                        .overflow_hidden()
+                                        .border_l_2()
+                                        .border_color(rgba(0x00000000))
+                                        // Guides sit between the row background and its icons.
+                                        .child(if tree {
+                                            tree_guide(Vec::new(), (!collapsed && !visible_worktree_list.is_empty()).then_some(2. + 8. + 6.), 2. + 8.)
+                                        } else {
+                                            div().into_any_element()
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .gap(px(4.))
+                                                .items_center()
+                                                .refine_style(&typography.style())
+                                                .child(div().flex_shrink_0().child(icon::folder(&repo.path, !collapsed, repo.workspace_root, 12.)))
+                                                .child(div().flex_shrink_0().whitespace_nowrap().child(repo.name.clone()))
+                                                .when(repo.workspace_root, |this| {
+                                                    this.child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .whitespace_nowrap()
+                                                            .px(px(4.))
+                                                            .border_1()
+                                                            .border_color(rgb(BORDER))
+                                                            .text_color(rgb(META))
+                                                            .child("Workspace"),
+                                                    )
+                                                }),
                                         )
-                                    }),
+                                        .on_click(cx.listener(move |this, _, _, cx| this.fold_repository(workspace, repo_index, None, cx)))
+                                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                            let collapsed = match event.keystroke.key.as_str() {
+                                                "enter" | "space" => None,
+                                                "left" => Some(true),
+                                                "right" => Some(false),
+                                                _ => return,
+                                            };
+                                            this.fold_repository(workspace, repo_index, collapsed, cx);
+                                            cx.stop_propagation();
+                                        })),
+                                ),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| this.fold_repository(workspace, repo_index, None, cx)))
-                            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                let collapsed = match event.keystroke.key.as_str() {
-                                    "enter" | "space" => None,
-                                    "left" => Some(true),
-                                    "right" => Some(false),
-                                    _ => return,
-                                };
-                                this.fold_repository(workspace, repo_index, collapsed, cx);
-                                cx.stop_propagation();
-                            }))
                             .into_any_element(),
                     );
                     if collapsed {
                         continue;
                     }
                 }
-                for (worktree_index, worktree) in repo.worktree_list.iter().enumerate() {
+                for (position, (worktree_index, worktree)) in visible_worktree_list.iter().enumerate() {
+                    let (worktree_index, worktree) = (*worktree_index, *worktree);
                     let label = worktree.label();
-                    if !repo_matches && !panel.matches_query(worktree.path.to_string_lossy().as_ref()) && !panel.matches_query(&label) {
-                        continue;
-                    }
                     let selected = self.state().repo == repo_index && self.state().worktree == worktree_index;
-                    let counts = if selected {
-                        self.view().worktree_data.as_ref().map(|data| {
-                            format!(
-                                "↑{} ↓{}",
-                                data.ahead.map(|value| value.to_string()).unwrap_or_else(|| "—".into()),
-                                data.behind.map(|value| value.to_string()).unwrap_or_else(|| "—".into())
-                            )
-                        })
-                    } else {
-                        None
-                    };
+                    let guide_list = vec![(2. + 8. + 6., position + 1 < visible_worktree_list.len())];
+                    let (ahead, behind) = worktree_track(worktree);
+                    let worktree_path = worktree.path.to_string_lossy().into_owned();
+                    let workspace_relative = crate::paths::workspace_relative(&workspace_root, &worktree.path);
+                    let branch = label.clone();
+                    let files_menu = owner.clone();
+                    let open_index = repo_index * 100000 + worktree_index;
+                    let mut menu = Menu::new().item(copy_path_item("Copy Worktree Path", worktree_path));
+                    if let Some(workspace_relative) = workspace_relative {
+                        menu = menu.item(copy_path_item("Copy Workspace Path", workspace_relative));
+                    }
+                    let menu = menu
+                        .item(copy_path_item("Copy Branch Name", branch))
+                        .separator()
+                        .item(MenuItem::new("Open Files").on_click(move |_, cx| {
+                            let _ = files_menu.update(cx, |this, cx| this.open_worktree_files(repo_index, worktree_index, cx));
+                        }));
                     row_list.push(
-                        ListItem::new(("worktree", repo_index * 100000 + worktree_index))
-                            .accessibility_label(format!("{} · {label} · {}", repo.name, worktree.path.display()))
-                            .role(if tree { Role::TreeItem } else { Role::ListBoxOption })
-                            .aria_level(if tree { 2 } else { 1 })
-                            .aria_selected(selected)
-                            .tab_index(0)
-                            .selected(selected)
-                            .h(px(row_height))
+                        ContextMenu::new(("worktree-menu", open_index), menu)
+                            .w_full()
                             .flex_shrink_0()
-                            .px(px(8.))
-                            .py_0()
-                            .rounded_none()
-                            .overflow_hidden()
-                            .border_l_2()
-                            .border_color(rgb(if selected { ACCENT } else { BG }))
                             .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap(px(4.))
-                                    .items_center()
-                                    .refine_style(&typography.style())
-                                    .when(tree, |this| this.pl(px(self.settings.repository_panel.indent_size)))
-                                    .child(
-                                        h_flex().flex_shrink_0().gap(px(2.)).when(tree, |this| this.child(div().w(px(14.)).flex_shrink_0())).child(
-                                            self.icon_button(
-                                                ("open-worktree-files", repo_index * 100000 + worktree_index),
-                                                IconName::GitBranch,
-                                                format!("Open Files for {label} · {}", worktree.path.display()),
-                                            )
-                                            .tab_index(0)
-                                            .w(px(16.))
-                                            .h(px(row_height))
-                                            .text_color(rgb(0x1a7f6b))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                div().w_full().flex_shrink_0().child(
+                                    ListItem::new(("worktree", open_index))
+                                        .accessibility_label(format!("{} · {label} · {}", repo.name, worktree.path.display()))
+                                        .role(if tree { Role::TreeItem } else { Role::ListBoxOption })
+                                        .aria_level(if tree { 2 } else { 1 })
+                                        .aria_selected(selected)
+                                        .tab_index(0)
+                                        .selected(selected)
+                                        .h(px(row_height))
+                                        .flex_shrink_0()
+                                        .px(px(8.))
+                                        .py_0()
+                                        .rounded_none()
+                                        .overflow_hidden()
+                                        .border_l_2()
+                                        .border_color(rgb(if selected { ACCENT } else { BG }))
+                                        // Guides sit between the row background and its icons.
+                                        .child(if tree { tree_guide(guide_list, None, 2. + 8.) } else { div().into_any_element() })
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .gap(px(4.))
+                                                .items_center()
+                                                .refine_style(&typography.style())
+                                                .when(tree, |this| this.pl(px(self.settings.repository_panel.indent_size)))
+                                                .child(
+                                                    h_flex().flex_shrink_0().gap(px(2.)).child(
+                                                        self.icon_button(
+                                                            ("open-worktree-files", open_index),
+                                                            IconName::GitBranch,
+                                                            format!("Open Files for {label} · {}", worktree.path.display()),
+                                                        )
+                                                        .tab_index(0)
+                                                        .w(px(16.))
+                                                        .h(px(row_height))
+                                                        .text_color(rgb(0x1a7f6b))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.open_worktree_files(repo_index, worktree_index, cx);
+                                                        }))
+                                                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                                                cx.stop_propagation();
+                                                                this.open_worktree_files(repo_index, worktree_index, cx);
+                                                            }
+                                                        })),
+                                                    ),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .flex_shrink_0()
+                                                        .whitespace_nowrap()
+                                                        .gap(px(4.))
+                                                        .when(!tree, |this| this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(MUTED)).child(repo.name.clone())))
+                                                        .child(div().flex_shrink_0().whitespace_nowrap().child(label)),
+                                                )
+                                                .when(worktree.locked, |this| this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(META)).child("locked")))
+                                                .when_some(ahead, |this, ahead| {
+                                                    this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(AHEAD_COLOR)).child(format!("↑{ahead}")))
+                                                })
+                                                .when_some(behind, |this, behind| {
+                                                    this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(BEHIND_COLOR)).child(format!("↓{behind}")))
+                                                }),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| this.select_worktree(repo_index, worktree_index, cx)))
+                                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                                this.select_worktree(repo_index, worktree_index, cx);
                                                 cx.stop_propagation();
-                                                this.open_worktree_files(repo_index, worktree_index, cx);
-                                            }))
-                                            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                                    cx.stop_propagation();
-                                                    this.open_worktree_files(repo_index, worktree_index, cx);
-                                                }
-                                            })),
-                                        ),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .flex_shrink_0()
-                                            .whitespace_nowrap()
-                                            .gap(px(4.))
-                                            .when(!tree, |this| this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(MUTED)).child(repo.name.clone())))
-                                            .child(div().flex_shrink_0().whitespace_nowrap().child(label)),
-                                    )
-                                    .when(worktree.locked, |this| this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(META)).child("locked")))
-                                    .when_some(counts, |this, counts| this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(META)).child(counts))),
+                                            }
+                                        })),
+                                ),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| this.select_worktree(repo_index, worktree_index, cx)))
-                            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    this.select_worktree(repo_index, worktree_index, cx);
-                                    cx.stop_propagation();
-                                }
-                            }))
                             .into_any_element(),
                     );
                 }
@@ -217,6 +292,30 @@ impl Grove {
                 .track_scroll(&self.view().repo_scroll)
                 .children(row_list),
         )
+    }
+
+    fn repositories_all_collapsed(&self) -> bool {
+        let view = self.view();
+        let panel = &view.state.repository_panel;
+        view.snapshot
+            .as_ref()
+            .is_none_or(|snapshot| snapshot.repository_list.iter().all(|repo| panel.is_collapsed(Path::new(""), &repo.common_dir)))
+    }
+
+    fn toggle_repositories_collapsed(&mut self, workspace: usize, cx: &mut Context<Self>) {
+        let collapse = !self.repositories_all_collapsed();
+        self.set_all_repositories_collapsed(workspace, collapse, cx);
+    }
+
+    fn set_all_repositories_collapsed(&mut self, workspace: usize, collapsed: bool, cx: &mut Context<Self>) {
+        let view = &mut self.workspace_list[workspace];
+        let Some(snapshot) = &view.snapshot else { return };
+        let common_dir_list: Vec<PathBuf> = snapshot.repository_list.iter().map(|repo| repo.common_dir.clone()).collect();
+        let panel = &mut view.state.repository_panel;
+        for common_dir in common_dir_list {
+            panel.set_collapsed(Path::new(""), &common_dir, collapsed);
+        }
+        cx.notify();
     }
 
     fn fold_repository(&mut self, workspace: usize, repo_index: usize, collapsed: Option<bool>, cx: &mut Context<Self>) {

@@ -1,10 +1,55 @@
 use gpui::Keystroke;
 
+/// Whether the physical fn key is held now: macOS keeps fn out of the GPUI keystroke for arrows.
+#[cfg(target_os = "macos")]
+fn function_held() -> bool {
+    use objc2_app_kit::NSEvent;
+    use objc2_app_kit::NSEventModifierFlags;
+    NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Function)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn function_held() -> bool {
+    false
+}
+
 /// The bytes a key sends to the shell as xterm does, or none when the app keeps it or text input types it.
 pub(crate) fn bytes(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     let held = &keystroke.modifiers;
+    // macOS 行编辑习惯: Cmd 加方向键/退格在终端里按 readline 的语义发送控制字节.
     if held.platform {
-        return None;
+        if held.control || held.alt {
+            return None;
+        }
+        let sent = match keystroke.key.as_str() {
+            "left" => "\x01",
+            "right" => "\x05",
+            "backspace" => "\x15",
+            "delete" => "\x0b",
+            _ => return None,
+        };
+        return Some(sent.as_bytes().to_vec());
+    }
+    // fn 加方向键在系统层面通常已翻译为 home/end/pageup/pagedown; 其余布局下按同义序列补齐.
+    if !held.platform && !held.control && !held.alt && !held.function && function_held() {
+        let sent = match keystroke.key.as_str() {
+            "left" => "\x01",
+            "right" => "\x05",
+            "up" => "\x1b[5~",
+            "down" => "\x1b[6~",
+            _ => return None,
+        };
+        return Some(sent.as_bytes().to_vec());
+    }
+    if held.function && !held.control && !held.alt {
+        let sent = match keystroke.key.as_str() {
+            "left" => "\x1b[H",
+            "right" => "\x1b[F",
+            "up" => "\x1b[5~",
+            "down" => "\x1b[6~",
+            _ => return None,
+        };
+        return Some(sent.as_bytes().to_vec());
     }
     let code = 1 + u8::from(held.shift) + 2 * u8::from(held.alt) + 4 * u8::from(held.control);
     let cursor = |end: char| match (code, app_cursor) {
@@ -109,8 +154,34 @@ mod tests {
     }
 
     #[test]
+    fn option_arrows_move_by_word() {
+        assert_eq!(sent("alt-left", false), Some(b"\x1b[1;3D".to_vec()));
+        assert_eq!(sent("alt-right", false), Some(b"\x1b[1;3C".to_vec()));
+        assert_eq!(sent("ctrl-left", false), Some(b"\x1b[1;5D".to_vec()));
+        assert_eq!(sent("ctrl-right", false), Some(b"\x1b[1;5C".to_vec()));
+        assert_eq!(sent("ctrl-shift-left", false), Some(b"\x1b[1;6D".to_vec()));
+    }
+
+    #[test]
+    fn command_arrows_edit_by_line() {
+        assert_eq!(sent("cmd-left", false), Some(b"\x01".to_vec()));
+        assert_eq!(sent("cmd-right", false), Some(b"\x05".to_vec()));
+        assert_eq!(sent("cmd-backspace", false), Some(b"\x15".to_vec()));
+        assert_eq!(sent("cmd-delete", false), Some(b"\x0b".to_vec()));
+        assert_eq!(sent("cmd-c", false), None, "copy stays the app's");
+        assert_eq!(sent("cmd-q", false), None, "quitting stays the app's");
+    }
+
+    #[test]
+    fn function_arrows_fall_back_to_home_and_end() {
+        assert_eq!(sent("fn-left", false), Some(b"\x1b[H".to_vec()));
+        assert_eq!(sent("fn-right", false), Some(b"\x1b[F".to_vec()));
+        assert_eq!(sent("fn-up", false), Some(b"\x1b[5~".to_vec()));
+        assert_eq!(sent("fn-down", false), Some(b"\x1b[6~".to_vec()));
+    }
+
+    #[test]
     fn app_shortcuts_and_typed_text_stay_out() {
-        assert_eq!(sent("cmd-c", false), None);
         assert_eq!(sent("a", false), None, "text input types letters");
         assert_eq!(sent("ctrl-1", false), None);
     }

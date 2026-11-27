@@ -8,17 +8,19 @@ edition = "2024"
 version = "0.1.0"
 
 [workspace.dependencies]
-ely-core       = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "01a2135e99bb52fb817b7b62198dbdd24022bcf8", default-features = false, features = ["fonts"] }
+ely-core       = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "627b3cd9b1efcbecfbd1527df6334ea0e7ba6bd9", default-features = false, features = ["fonts"] }
 ely-editor     = { path = "vendor/ely-editor" }
 ely-git        = { path = "vendor/ely-git" }
 ely-terminal   = { path = "vendor/ely-terminal" }
-gpui-kit       = { version = "=0.9.0" }
+gpui-kit       = { version = "=0.11.0" }
 grove-core     = { path = "source/grove-core" }
 grove-platform = { path = "source/grove-platform" }
 grove-runtime  = { path = "source/grove-runtime" }
 markdown       = { version = "=1.0.0" }
+notify         = { version = "=8.2.2" }
 rust-embed     = { version = "=8.13.0", features = ["include-exclude", "interpolate-folder-path", "debug-embed"] }
 serde_json     = { version = "=1.0.154" }
+smol           = { version = "=2.0.2" }
 
 [profile.dev]
 opt-level = 1

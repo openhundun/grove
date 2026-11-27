@@ -91,6 +91,21 @@ impl Terminal {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // Cmd 加翻页键在终端里滚动回看, 与常见终端应用一致.
+        if event.keystroke.modifiers.platform && !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+            let scroll = match event.keystroke.key.as_str() {
+                "up" => Some(Scroll::Top),
+                "down" => Some(Scroll::Bottom),
+                "pageup" => Some(Scroll::PageUp),
+                "pagedown" => Some(Scroll::PageDown),
+                _ => None,
+            };
+            if let Some(scroll) = scroll {
+                self.scroll(scroll, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
         let app_cursor = self.term.lock().mode().contains(TermMode::APP_CURSOR);
         if let Some(bytes) = keys::bytes(&event.keystroke, app_cursor) {
             self.input(bytes, cx);

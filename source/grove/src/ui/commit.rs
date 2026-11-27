@@ -1,4 +1,13 @@
 use super::*;
+use ely_core::buttons::ButtonVariant;
+use ely_core::menus::DropdownMenu;
+use ely_core::menus::Menu;
+use ely_core::menus::MenuItem;
+
+/// The commit list keeps room for `YYYY-MM-DD HH:MM:SS`.
+const DATE_WIDTH: f32 = 132.;
+/// Eight short-object-id characters fit every glyph at the default size.
+const HASH_WIDTH: f32 = 64.;
 
 impl Grove {
     pub(super) fn history_row(&self, selection: HistorySelection, label: String, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -19,6 +28,32 @@ impl Grove {
             .child(div().flex_1().flex_shrink_0().whitespace_nowrap().child(label))
             .on_click(cx.listener(move |this, _, _, cx| this.select_history(selection, cx)))
     }
+
+    /// A dropdown of the local base refs, replacing the click-through cycle.
+    fn compare_base_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.state().base;
+        let base_list = self.view().worktree_data.as_ref().map(|data| data.base_ref_list.clone()).unwrap_or_default();
+        let label = base_list.get(current).cloned().unwrap_or_else(|| "No local base ref".into());
+        let mut menu = Menu::new();
+        if base_list.is_empty() {
+            menu = menu.item(MenuItem::new("No local base ref").disabled(true));
+        }
+        for (index, reference) in base_list.iter().enumerate() {
+            let owner = cx.weak_entity();
+            menu = menu.item(MenuItem::radio(reference.clone(), index == current).on_click(move |_, cx| {
+                let _ = owner.update(cx, |this, cx| this.select_base(index, cx));
+            }));
+        }
+        DropdownMenu::new("compare-base", label, menu).variant(ButtonVariant::Ghost).into_any_element()
+    }
+
+    pub(super) fn select_base(&mut self, base: usize, cx: &mut Context<Self>) {
+        let view = &mut self.workspace_list[self.active];
+        view.state.base = base;
+        view.state.compare = true;
+        self.select_history(HistorySelection::Comparison, cx);
+    }
+
     pub(super) fn commits(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let compare = self.state().compare;
         let typography = &self.settings.commits;
@@ -34,20 +69,7 @@ impl Grove {
                 this.select_history(HistorySelection::Comparison, cx);
             })));
         if compare {
-            let label = self
-                .view()
-                .worktree_data
-                .as_ref()
-                .and_then(|data| data.base_ref_list.get(self.state().base))
-                .cloned()
-                .unwrap_or_else(|| "No local base ref".into());
-            head = head.child(self.segment("compare-base", label, true).on_click(cx.listener(|this, _, _, cx| {
-                let count = this.view().worktree_data.as_ref().map_or(0, |data| data.base_ref_list.len());
-                if count > 0 {
-                    this.state_mut().base = (this.state().base + 1) % count;
-                    this.select_history(HistorySelection::Comparison, cx);
-                }
-            })));
+            head = head.child(self.compare_base_menu(cx));
         }
         head = head.child(self.refresh_button("refresh-commits", "Refresh worktree history", RefreshTarget::Worktree, cx));
         let mut body = v_flex().id("commit-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.view().commit_scroll);
@@ -59,6 +81,11 @@ impl Grove {
                     .child(self.history_row(HistorySelection::Unstaged, format!("Unstaged changes ({})", data.unstaged_list.len()), 0, cx))
                     .child(self.history_row(HistorySelection::Staged, format!("Staged changes ({})", data.staged_list.len()), 1, cx));
                 let graph_width = self.view().graph_list.iter().map(|row| row.lane_count).max().unwrap_or(1) as f32 * 12. + 20.;
+                // Numbers and hashes use the fixed-width editor face so their columns align row to row.
+                let numeric_font = self.settings.editor.font_family.clone();
+                // The fixed columns grow with the configured size instead of clipping the date.
+                let date_width = (typography.font_size * 11.8).max(DATE_WIDTH);
+                let hash_width = (typography.font_size * 5.).max(HASH_WIDTH);
                 for (index, commit) in data.commit_list.iter().enumerate() {
                     body = body.child(
                         h_flex()
@@ -69,16 +96,42 @@ impl Grove {
                             .overflow_hidden()
                             .refine_style(&typography.style())
                             .gap(px(8.))
+                            .pr(px(8.))
                             .border_b_1()
                             .border_color(rgb(0xf1f1f4))
                             .cursor_pointer()
                             .when(self.state().history == HistorySelection::Commit(index), |this| this.bg(rgb(SELECT)))
                             .hover(|this| this.bg(rgb(SURFACE)))
                             .child(commit_graph(&self.view().graph_list[index], graph_width))
-                            .child(div().flex_1().flex_shrink_0().whitespace_nowrap().child(commit.subject.clone()))
-                            .child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(MUTED)).child(commit.author.clone()))
-                            .child(div().w(px(76.)).flex_shrink_0().whitespace_nowrap().text_color(rgb(META)).child(commit.date.clone()))
-                            .child(div().w(px(64.)).flex_shrink_0().whitespace_nowrap().child(commit.oid[..commit.oid.len().min(8)].to_owned()))
+                            // The subject yields so the right-hand columns keep one fixed grid.
+                            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(commit.subject.clone()))
+                            .child(
+                                div()
+                                    .max_w(px(160.))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_color(rgb(MUTED))
+                                    .child(commit.author.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(date_width))
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .font_family(numeric_font.clone())
+                                    .text_color(rgb(META))
+                                    .child(commit.date.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(hash_width))
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .font_family(numeric_font.clone())
+                                    .child(commit.oid[..commit.oid.len().min(8)].to_owned()),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| this.select_history(HistorySelection::Commit(index), cx))),
                     );
                 }

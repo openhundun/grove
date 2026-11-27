@@ -1,3 +1,4 @@
+use crate::fs_watch;
 use crate::icon::view as icon_view;
 use crate::icon::{self};
 use crate::settings::DiffContextMode;
@@ -62,6 +63,8 @@ const ACCENT: u32 = 0x0071e3;
 const SELECT: u32 = 0xeaf2fd;
 /// Every full-height chrome strip: the window title bar, the mode rail column, panel headers, and the status bar.
 const CHROME: f32 = 28.;
+/// Dashed tree guides sit one hairline above the panel surface.
+const TREE_GUIDE: u32 = 0xd2d2d7;
 
 actions!(grove, [ChangesMode, FilesMode, TerminalMode, HistoryMode, ToggleDock, NewTerminal]);
 #[derive(Clone, Copy)]
@@ -140,6 +143,12 @@ struct WorkspaceView {
     session_list: Vec<Session>,
     next_session_id: usize,
     terminal_focus: bool,
+    /// Native recursive watch of this workspace root; dropping the task stops it.
+    _watch_task: Option<Task<()>>,
+    /// Whether the watcher is running; without it, activation refreshes act as the fallback.
+    watching: bool,
+    /// A batch arrived while a read was in flight and still needs one refresh.
+    watch_dirty: bool,
 }
 impl WorkspaceView {
     fn new(root: PathBuf, next_id: &mut usize, settings: &crate::settings::Settings) -> Self {
@@ -175,6 +184,9 @@ impl WorkspaceView {
             session_list: Vec::new(),
             next_session_id: 0,
             terminal_focus: false,
+            _watch_task: None,
+            watching: false,
+            watch_dirty: false,
         }
     }
     fn worktree(&self) -> Option<&WorktreeSnapshot> {
@@ -198,6 +210,25 @@ fn read_event_index(workspace_list: &[WorkspaceView], event: &ReadEvent) -> Opti
     workspace_index(workspace_list, event.workspace).filter(|&index| workspace_list[index].generation == event.generation)
 }
 
+/// The status bar's resident-memory readout; notifying it repaints only this line.
+pub struct MemoryMeter {
+    bytes: Option<u64>,
+}
+
+impl Render for MemoryMeter {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (label, accessibility_label) = match self.bytes {
+            Some(bytes) => {
+                let label = format!("{:.1} MiB", bytes as f64 / (1024. * 1024.));
+                let accessibility_label = format!("Current process resident memory: {label}");
+                (label, accessibility_label)
+            }
+            None => ("— MiB".to_owned(), "Current process resident memory unavailable".to_owned()),
+        };
+        div().id("process-memory").role(Role::Label).aria_label(accessibility_label).text_color(rgb(META)).child(label)
+    }
+}
+
 pub struct Grove {
     workspace_list: Vec<WorkspaceView>,
     active: usize,
@@ -211,8 +242,9 @@ pub struct Grove {
     settings_panel: Entity<settings::SettingsPanel>,
     _settings_subscription: Subscription,
     settings_open: bool,
-    memory_bytes: Option<u64>,
+    memory_meter: Entity<MemoryMeter>,
     _memory_task: Option<Task<()>>,
+    _activation_subscription: Option<Subscription>,
 }
 impl Grove {
     pub fn new(root_list: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -234,6 +266,7 @@ impl Grove {
         });
         let mut next_workspace_id = 0;
         let workspace_list = root_list.into_iter().map(|root| WorkspaceView::new(root, &mut next_workspace_id, &settings)).collect();
+        let memory_meter = cx.new(|_| MemoryMeter { bytes: grove_platform::resident_memory_bytes() });
         let mut this = Self {
             workspace_list,
             active: 0,
@@ -247,19 +280,21 @@ impl Grove {
             settings_panel,
             _settings_subscription: settings_subscription,
             settings_open: false,
-            memory_bytes: grove_platform::resident_memory_bytes(),
+            memory_meter,
             _memory_task: None,
+            _activation_subscription: None,
         };
         this.apply_ui_theme(cx);
         let executor = cx.background_executor().clone();
-        this._memory_task = Some(cx.spawn(async move |this, cx| {
+        let meter = this.memory_meter.downgrade();
+        this._memory_task = Some(cx.spawn(async move |_, cx| {
             loop {
                 executor.timer(std::time::Duration::from_secs(2)).await;
                 let memory_bytes = grove_platform::resident_memory_bytes();
-                if this
-                    .update(cx, |this, cx| {
-                        if this.memory_bytes != memory_bytes {
-                            this.memory_bytes = memory_bytes;
+                if meter
+                    .update(cx, |meter, cx| {
+                        if meter.bytes != memory_bytes {
+                            meter.bytes = memory_bytes;
                             cx.notify();
                         }
                     })
@@ -272,6 +307,15 @@ impl Grove {
         for index in 0..this.workspace_list.len() {
             this.refresh(index, cx);
         }
+        for index in 0..this.workspace_list.len() {
+            this.watch_workspace(index, cx);
+        }
+        // Watchers can miss events across sleep or network volumes; one activation check covers both.
+        this._activation_subscription = Some(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.refresh_on_activation(cx);
+            }
+        }));
         this
     }
     fn view(&self) -> &WorkspaceView {
@@ -530,6 +574,100 @@ impl Grove {
         }
         cx.notify();
     }
+
+    /// Starts the native recursive watch for one workspace root; the task owns it until the app quits.
+    fn watch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
+        let root = self.workspace_list[index].root.clone();
+        let workspace_id = self.workspace_list[index].id;
+        let Some(watch) = fs_watch::start(&root) else { return };
+        let executor = cx.background_executor().clone();
+        let task = cx.spawn(async move |this, cx| {
+            let _watcher = watch.watcher;
+            let receiver = watch.receiver;
+            loop {
+                if receiver.recv().await.is_err() {
+                    break;
+                }
+                let mut batch = fs_watch::Batch::default();
+                loop {
+                    // One quiet window after the last event turns a save burst or one Git command into one refresh.
+                    executor.timer(fs_watch::QUIET).await;
+                    match receiver.try_recv() {
+                        Ok(change) => batch.push(change),
+                        Err(smol::channel::TryRecvError::Empty) => break,
+                        Err(smol::channel::TryRecvError::Closed) => return,
+                    }
+                }
+                if this.update(cx, |this, cx| this.apply_watch_batch(workspace_id, batch, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.workspace_list[index]._watch_task = Some(task);
+        self.workspace_list[index].watching = true;
+    }
+
+    /// Re-reads the selected worktree without discarding folds, scroll positions or the open file.
+    fn reload_worktree(&mut self, index: usize, cx: &mut Context<Self>) {
+        let view = &self.workspace_list[index];
+        if view.loading {
+            return;
+        }
+        let Some(path) = view.selected_worktree.clone() else { return };
+        let root = view.root.clone();
+        self.request(index, ReadRequest::Worktree { root, path }, cx);
+    }
+
+    /// Applies one debounced filesystem batch: refresh exactly the panels the change can reach.
+    fn apply_watch_batch(&mut self, workspace_id: usize, batch: fs_watch::Batch, cx: &mut Context<Self>) {
+        let Some(index) = workspace_index(&self.workspace_list, workspace_id) else {
+            return;
+        };
+        // An in-flight read already observes the current tree when it lands, but activation must
+        // catch up on a batch that arrived meanwhile.
+        if self.workspace_list[index].loading {
+            self.workspace_list[index].watch_dirty = true;
+            return;
+        }
+        self.workspace_list[index].watch_dirty = false;
+        if batch.repositories {
+            self.refresh(index, cx);
+            return;
+        }
+        if !batch.git && !batch.has_files() {
+            return;
+        }
+        let view = &mut self.workspace_list[index];
+        if let Some(key) = view.file_key.clone()
+            && key.0.as_ref().is_none_or(|revision| matches!(revision, Revision::Unstaged | Revision::Staged))
+        {
+            // Working revisions are re-read from disk; any Git metadata write can change them.
+            let changed = batch.git
+                || batch.truncated
+                || view.selected_worktree.as_ref().is_some_and(|worktree| {
+                    let absolute = worktree.join(&key.1);
+                    batch.files.iter().any(|path| path == &absolute || absolute.starts_with(path))
+                });
+            if changed {
+                view.file_map.remove(&key);
+            }
+        }
+        self.reload_worktree(index, cx);
+    }
+
+    /// Re-reads the active worktree when the window regains focus. A healthy watcher keeps the
+    /// data current while the window is inactive, so only gaps (batches skipped while loading, or
+    /// a watcher that never started) need this fallback.
+    fn refresh_on_activation(&mut self, cx: &mut Context<Self>) {
+        let index = self.active;
+        let view = &self.workspace_list[index];
+        if view.watching && !view.watch_dirty {
+            return;
+        }
+        self.workspace_list[index].watch_dirty = false;
+        self.reload_worktree(index, cx);
+    }
+
     fn receive(&mut self, event: ReadEvent, cx: &mut Context<Self>) {
         let Some(index) = read_event_index(&self.workspace_list, &event) else {
             return;
@@ -597,7 +735,10 @@ impl Grove {
                 if view.revision().as_ref() != Some(&data.revision) {
                     return;
                 }
-                view.message_editor = None;
+                // A status/tree refresh must not remount an unchanged message editor.
+                if view.history_data.as_ref().is_none_or(|history| history.message != data.message) {
+                    view.message_editor = None;
+                }
                 let selected = view.selected_file.as_ref().and_then(|path| data.file_list.iter().position(|file| &file.path == path)).unwrap_or(0);
                 if !matches!(view.state.file, FileSelection::Message) {
                     view.state.file = FileSelection::File(selected);
@@ -862,6 +1003,11 @@ impl Grove {
             }));
             if let Some(editor) = &file.editor {
                 file._editor_observation = Some(cx.observe(editor, |_, _, cx| cx.notify()));
+                // Preview attribution lives in the gutter, one column left of the numbers.
+                let blame = blame_label_list(source, &file.data.blame);
+                if blame.iter().any(Option::is_some) {
+                    editor.update(cx, |editor, cx| editor.set_blame(blame, cx));
+                }
             }
         }
         if let Some(patch) = &file.data.patch {
@@ -1007,6 +1153,69 @@ impl Grove {
             .into_any_element()
     }
 }
+/// Solid indent guides: one per ancestor level at that level's icon centre.
+///
+/// A guide runs the full row while its subtree continues and stops at the row's middle when it
+/// ends; `stub_x` draws an expanded directory's own line down to the first child row. Guides are
+/// children of the row so they paint above its background and below its icons.
+fn tree_guide(guide_list: Vec<(f32, bool)>, stub_x: Option<f32>, content_left: f32) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let height = bounds.size.height;
+            let mut path = PathBuilder::stroke(px(1.));
+            for (x, full) in &guide_list {
+                let end = if *full { height } else { height / 2. };
+                path.move_to(point(bounds.origin.x + px(*x), bounds.origin.y));
+                path.line_to(point(bounds.origin.x + px(*x), bounds.origin.y + end));
+            }
+            if let Some(x) = stub_x {
+                path.move_to(point(bounds.origin.x + px(x), bounds.origin.y + height / 2.));
+                path.line_to(point(bounds.origin.x + px(x), bounds.origin.y + height));
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(TREE_GUIDE));
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .bottom_0()
+    .left(px(-content_left))
+    .right_0()
+    .into_any_element()
+}
+
+/// Attribution text per source line for the preview gutter; unchanged lines keep no label.
+fn blame_label_list(source: &str, blame: &[BlameLine]) -> Vec<Option<SharedString>> {
+    let mut label_list = vec![None; source.split('\n').count()];
+    for line in blame {
+        let Some(slot) = label_list.get_mut(line.line.saturating_sub(1)) else { continue };
+        if line.uncommitted {
+            *slot = Some("Uncommitted".into());
+            continue;
+        }
+        *slot = Some(format!("{} {}", line.author, blame_date(line.time, line.timezone)).into());
+    }
+    label_list
+}
+
+/// The author's local calendar date, without a date/time dependency.
+fn blame_date(timestamp: i64, timezone_minutes: i32) -> String {
+    let seconds = timestamp + i64::from(timezone_minutes) * 60;
+    let days = seconds.div_euclid(86_400) + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month + 2) / 5 + 1;
+    let month = month + if month < 10 { 3 } else { -9 };
+    let year = year + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 impl Render for Grove {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.hydrate(window, cx);

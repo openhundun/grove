@@ -115,14 +115,12 @@ impl Grove {
                     .map(|editor| editor_view(editor, cx).into_any_element())
                     .unwrap_or_else(|| self.notice(content_notice(&file.data.content))),
             };
-            let annotation = file.editor.as_ref().map(|editor| self.file_blame(file, editor.read(cx).position().0, preview));
             return v_flex()
                 .size_full()
                 .min_w_0()
                 .min_h_0()
                 .overflow_hidden()
                 .child(head)
-                .children(annotation)
                 .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().child(body))
                 .into_any_element();
         }
@@ -187,6 +185,9 @@ impl Grove {
                             .on_close(move |stretch, _, cx| {
                                 let _ = close_owner.update(cx, |this, cx| this.close_diff_context(workspace_id, &close_file_key, stretch, cx));
                             })
+                            // A fully expanded diff reads as plain source: neither fold hints nor hunk range rows disturb it.
+                            .fold_controls(!full)
+                            .hunk_headers(!full)
                             .when(super::markdown::is_markdown(&file.data.path), |viewer| viewer.highlighter(super::markdown::diff_highlighter))
                             .font_family(self.settings.editor.font_family.clone())
                             .font_size(self.settings.editor.font_size)
@@ -234,38 +235,6 @@ impl Grove {
             .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().child(body))
             .into_any_element()
     }
-
-    fn file_blame(&self, file: &FileView, line: usize, preview: bool) -> AnyElement {
-        let blame = file.data.blame.get(line.saturating_sub(1)).filter(|blame| blame.line == line);
-        let attribution = match blame {
-            Some(blame) if blame.uncommitted => "Uncommitted working-tree content".to_owned(),
-            Some(blame) => format!("{} · {} · {} · {}", blame.oid.chars().take(12).collect::<String>(), blame.author, blame_time(blame.time), blame.summary),
-            None => "No attribution for this source line".to_owned(),
-        };
-        let label = format!("{} {line} · {attribution}", if preview { "Selected source line" } else { "Source line" });
-        v_flex()
-            .flex_shrink_0()
-            .min_w_0()
-            .overflow_hidden()
-            .px(px(8.))
-            .py(px(4.))
-            .gap(px(2.))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .refine_style(&self.settings.secondary_ui_style())
-            .text_color(rgb(MUTED))
-            .child(
-                div()
-                    .id("file-line-blame")
-                    .role(Role::Label)
-                    .aria_label(label.clone())
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(label),
-            )
-            .children(file.data.blame_notice.as_ref().map(|notice| div().child(notice.clone())))
-            .into_any_element()
-    }
 }
 
 fn editor_view(editor: &Entity<CodeEditor>, cx: &App) -> impl IntoElement {
@@ -278,22 +247,6 @@ fn editor_view(editor: &Entity<CodeEditor>, cx: &App) -> impl IntoElement {
     )
 }
 
-fn blame_time(timestamp: i64) -> String {
-    // Gregorian civil date from days since Unix epoch; keep the recorded instant
-    // explicit in UTC without introducing a date/time dependency for one label.
-    let days = timestamp.div_euclid(86_400) + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days - era * 146_097;
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month + 2) / 5 + 1;
-    let month = month + if month < 10 { 3 } else { -9 };
-    let year = year + i64::from(month <= 2);
-    let second = timestamp.rem_euclid(86_400);
-    format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC", second / 3600, second / 60 % 60, second % 60)
-}
 fn content_notice(content: &FileContent) -> String {
     match content {
         FileContent::Text(_) => "No textual patch available".into(),
