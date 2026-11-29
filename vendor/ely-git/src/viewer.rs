@@ -187,6 +187,19 @@ impl DiffSelectionState {
     }
 }
 
+/// One search hit inside a shown diff row.
+#[derive(Clone, Debug)]
+pub struct FindSpan {
+    /// Shown row index in the uniform list.
+    pub row: usize,
+    /// Split side the range belongs to; `None` in Unified layout.
+    pub pane: Option<DiffSide>,
+    /// Byte range in that pane's line text.
+    pub range: Range<usize>,
+    /// Whether this is the hit the owner currently landed on.
+    pub current: bool,
+}
+
 /// Persistent diff viewports: Split links both axes, clamping each pane to its own range.
 #[derive(Clone, Default)]
 pub struct DiffScrollHandle(Rc<DiffScrollHandles>);
@@ -298,7 +311,17 @@ fn focus_frame(focus: FocusHandle, color: Hsla) -> impl IntoElement {
     .inset_0()
 }
 
-fn code_view(line: &DiffLine, side: DiffSide, colors: &Palette, syntax: Option<&Syntax>, highlighter: Option<&LineHighlighter>, selection: Option<Range<usize>>, cx: &App) -> gpui::Div {
+fn code_view(
+    line: &DiffLine,
+    side: DiffSide,
+    colors: &Palette,
+    syntax: Option<&Syntax>,
+    highlighter: Option<&LineHighlighter>,
+    selection: Option<Range<usize>>,
+    row: usize,
+    find: &[FindSpan],
+    cx: &App,
+) -> gpui::Div {
     let number = match side {
         DiffSide::Old => line.old,
         DiffSide::New => line.new,
@@ -328,6 +351,10 @@ fn code_view(line: &DiffLine, side: DiffSide, colors: &Palette, syntax: Option<&
     // The picked characters are washed on their real glyph run, so CJK widths match the text.
     if let Some(range) = selection {
         style_list.push((range, HighlightStyle { background_color: Some(rgba(0x3772bb66).into()), ..Default::default() }));
+    }
+    for span in find.iter().filter(|span| span.row == row && (span.pane.is_none() || span.pane == Some(side))) {
+        let color = if span.current { rgba(0xff9f0a88) } else { rgba(0xffd60a55) };
+        style_list.push((span.range.clone(), HighlightStyle { background_color: Some(color.into()), ..Default::default() }));
     }
     let text: StyledText = code_highlighted(line, colors, style_list);
     div().flex().items_center().whitespace_nowrap().child(text).children(line.no_newline.then(|| {
@@ -426,6 +453,7 @@ pub struct DiffViewer {
     selected: Rc<Vec<Place>>,
     on_line: Option<OnLine>,
     hunk_action: Option<(SharedString, OnIndex)>,
+    find: Rc<Vec<FindSpan>>,
     scroll: Option<DiffScrollHandle>,
     scrollbars: Option<Scrollbars>,
 }
@@ -456,6 +484,7 @@ impl DiffViewer {
             selected: Rc::default(),
             on_line: None,
             hunk_action: None,
+            find: Rc::default(),
             scroll: None,
             scrollbars: None,
         }
@@ -574,6 +603,12 @@ impl DiffViewer {
     /// Whether hunk range rows (`@@ … @@`) are painted; off reads a fully expanded diff as plain source.
     pub fn hunk_headers(mut self, show: bool) -> Self {
         self.hunk_headers = show;
+        self
+    }
+
+    /// Search hits to wash on their visible rows; the owner recomputes them per query.
+    pub fn find_spans(mut self, spans: Vec<FindSpan>) -> Self {
+        self.find = Rc::new(spans);
         self
     }
 
@@ -710,7 +745,7 @@ impl RenderOnce for DiffViewer {
                 match row {
                     Shown::Line(_, line) => {
                         code_width[0] = code_width[0].max(text_width(
-                            code_view(line, unified_side(line), &colors, self.syntax, highlighter.as_deref(), None, cx),
+                            code_view(line, unified_side(line), &colors, self.syntax, highlighter.as_deref(), None, 0, &[], cx),
                             family.clone(),
                             font_size,
                             font_weight,
@@ -723,7 +758,7 @@ impl RenderOnce for DiffViewer {
                             if let Some((_, line)) = side {
                                 let side = if index == 0 { DiffSide::Old } else { DiffSide::New };
                                 code_width[index + 1] = code_width[index + 1].max(text_width(
-                                    code_view(line, side, &colors, self.syntax, highlighter.as_deref(), None, cx),
+                                    code_view(line, side, &colors, self.syntax, highlighter.as_deref(), None, 0, &[], cx),
                                     family.clone(),
                                     font_size,
                                     font_weight,
@@ -811,6 +846,7 @@ impl RenderOnce for DiffViewer {
             } else {
                 gap + number_width + gap + number_width + gap + sign_width + gap
             };
+            let find = self.find.clone();
             let list = uniform_list((id.clone(), "rows"), rows.len(), move |range, window, cx| {
                 let colors = cx.theme().colors.clone();
                 let viewport_width = list_viewport.get().size.width;
@@ -848,7 +884,15 @@ impl RenderOnce for DiffViewer {
                         _ => element.id(own).role(Role::Label).aria_label(spoken(line)),
                     }
                 };
-                let side = |line: Option<&(Place, DiffLine)>, shown: Option<usize>, at: &str, selection: Option<Range<usize>>, window: &mut Window, cx: &mut App| -> AnyElement {
+                let side = |line: Option<&(Place, DiffLine)>,
+                            shown: Option<usize>,
+                            at: &str,
+                            selection: Option<Range<usize>>,
+                            row: usize,
+                            find: &[FindSpan],
+                            window: &mut Window,
+                            cx: &mut App|
+                 -> AnyElement {
                     let (wash, _) = line.map_or((Some(colors.hover.opacity(0.5)), colors.hover), |(_, line)| washes(line.kind, &colors));
                     let own = ElementId::from(SharedString::from(at.to_string()));
                     let selector = format!("diff-{at}");
@@ -875,6 +919,8 @@ impl RenderOnce for DiffViewer {
                                     syntax,
                                     highlighter.as_deref(),
                                     selection,
+                                    row,
+                                    find,
                                     cx,
                                 )),
                             )
@@ -946,6 +992,8 @@ impl RenderOnce for DiffViewer {
                                             syntax,
                                             highlighter.as_deref(),
                                             selection_range,
+                                            ix,
+                                            &find,
                                             cx,
                                         )),
                                     ))
@@ -960,9 +1008,9 @@ impl RenderOnce for DiffViewer {
                                 };
                                 row.id(ix)
                                     .child(if pane_index == 0 {
-                                        side(left.as_ref(), old, &format!("left-{ix}"), selection_range, window, cx)
+                                        side(left.as_ref(), old, &format!("left-{ix}"), selection_range, ix, &find, window, cx)
                                     } else {
-                                        side(right.as_ref(), new, &format!("right-{ix}"), selection_range, window, cx)
+                                        side(right.as_ref(), new, &format!("right-{ix}"), selection_range, ix, &find, window, cx)
                                     })
                                     .into_any_element()
                             }

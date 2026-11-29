@@ -39,7 +39,7 @@ impl Grove {
                     tab_group.child(
                         self.icon_button(
                             "repositories-fold-all",
-                            if all_collapsed { IconName::UnfoldVertical } else { IconName::FoldVertical },
+                            if all_collapsed { IconName::ChevronsUpDown } else { IconName::ChevronsDownUp },
                             if all_collapsed { "Expand every repository" } else { "Collapse every repository" },
                         )
                         .toggled(!all_collapsed)
@@ -98,6 +98,18 @@ impl Grove {
                         }))
                         .item(MenuItem::new("Collapse Every Repository").on_click(move |_, cx| {
                             let _ = collapse_menu.update(cx, |this, cx| this.set_all_repositories_collapsed(workspace, true, cx));
+                        }))
+                        .separator()
+                        .item(MenuItem::new("Open in Terminal").on_click({
+                            let owner = cx.weak_entity();
+                            let path = repo.path.clone();
+                            move |window, cx| {
+                                let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
+                            }
+                        }))
+                        .item(MenuItem::new("Reveal in Finder").on_click({
+                            let path = repo.path.clone();
+                            move |_, _| reveal_path(&path)
                         }));
                     row_list.push(
                         ContextMenu::new(("repo-menu", repo_index), repo_menu)
@@ -132,7 +144,7 @@ impl Grove {
                                                 .gap(px(4.))
                                                 .items_center()
                                                 .refine_style(&typography.style())
-                                                .child(div().flex_shrink_0().child(icon::folder(&repo.path, !collapsed, repo.workspace_root, 12.)))
+                                                .child(div().flex_shrink_0().child(icon::folder(!collapsed, 12.)))
                                                 .child(div().flex_shrink_0().whitespace_nowrap().child(repo.name.clone()))
                                                 .when(repo.workspace_root, |this| {
                                                     this.child(
@@ -186,6 +198,23 @@ impl Grove {
                         .separator()
                         .item(MenuItem::new("Open Files").on_click(move |_, cx| {
                             let _ = files_menu.update(cx, |this, cx| this.open_worktree_files(repo_index, worktree_index, cx));
+                        }))
+                        .item(MenuItem::new("Open Changes").on_click({
+                            let owner = cx.weak_entity();
+                            move |_, cx| {
+                                let _ = owner.update(cx, |this, cx| this.open_worktree_changes(repo_index, worktree_index, cx));
+                            }
+                        }))
+                        .item(MenuItem::new("Open in Terminal").on_click({
+                            let owner = cx.weak_entity();
+                            let path = worktree.path.clone();
+                            move |window, cx| {
+                                let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
+                            }
+                        }))
+                        .item(MenuItem::new("Reveal in Finder").on_click({
+                            let path = worktree.path.clone();
+                            move |_, _| reveal_path(&path)
                         }));
                     row_list.push(
                         ContextMenu::new(("worktree-menu", open_index), menu)

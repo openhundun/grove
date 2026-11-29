@@ -6,9 +6,6 @@ use ely_core::menus::MenuItem;
 
 /// The commit list keeps room for `YYYY-MM-DD HH:MM:SS`.
 const DATE_WIDTH: f32 = 132.;
-/// Eight short-object-id characters fit every glyph at the default size.
-const HASH_WIDTH: f32 = 64.;
-
 impl Grove {
     pub(super) fn history_row(&self, selection: HistorySelection, label: String, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let typography = &self.settings.commits;
@@ -24,7 +21,7 @@ impl Grove {
             .border_color(rgb(0xf1f1f4))
             .when(self.state().history == selection, |this| this.bg(rgb(SELECT)))
             .hover(|this| this.bg(rgb(SURFACE)))
-            .child(div().w(px(36.)).flex_shrink_0().text_center().text_color(rgb(META)).child("○"))
+            .child(history_dot())
             .child(div().flex_1().flex_shrink_0().whitespace_nowrap().child(label))
             .on_click(cx.listener(move |this, _, _, cx| this.select_history(selection, cx)))
     }
@@ -73,20 +70,28 @@ impl Grove {
         }
         head = head.child(self.refresh_button("refresh-commits", "Refresh worktree history", RefreshTarget::Worktree, cx));
         let mut body = v_flex().id("commit-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.view().commit_scroll);
+        let query = self.state().commit_query.clone();
+        let filtering = !query.is_empty();
+        let mut body_has_row = false;
         if let Some(data) = &self.view().worktree_data {
             if compare {
                 body = body.child(self.history_row(HistorySelection::Comparison, "Local merge-base → HEAD · no remote PR metadata".into(), 2, cx));
             } else {
-                body = body
-                    .child(self.history_row(HistorySelection::Unstaged, format!("Unstaged changes ({})", data.unstaged_list.len()), 0, cx))
-                    .child(self.history_row(HistorySelection::Staged, format!("Staged changes ({})", data.staged_list.len()), 1, cx));
-                let graph_width = self.view().graph_list.iter().map(|row| row.lane_count).max().unwrap_or(1) as f32 * 12. + 20.;
-                // Numbers and hashes use the fixed-width editor face so their columns align row to row.
+                if !filtering {
+                    body = body
+                        .child(self.history_row(HistorySelection::Unstaged, format!("Unstaged changes ({})", data.unstaged_list.len()), 0, cx))
+                        .child(self.history_row(HistorySelection::Staged, format!("Staged changes ({})", data.staged_list.len()), 1, cx));
+                }
+                let graph_width = (self.view().graph_list.iter().map(|row| row.lane_count).max().unwrap_or(1) as f32 * 12. + 20.).max(36.);
+                // Numeric columns use the fixed-width editor face so they align row to row.
                 let numeric_font = self.settings.editor.font_family.clone();
                 // The fixed columns grow with the configured size instead of clipping the date.
                 let date_width = (typography.font_size * 11.8).max(DATE_WIDTH);
-                let hash_width = (typography.font_size * 5.).max(HASH_WIDTH);
                 for (index, commit) in data.commit_list.iter().enumerate() {
+                    if filtering && !(commit.subject.to_lowercase().contains(&query) || commit.author.to_lowercase().contains(&query) || commit.oid.to_lowercase().contains(&query)) {
+                        continue;
+                    }
+                    body_has_row = true;
                     body = body.child(
                         h_flex()
                             .id(("commit", index))
@@ -124,26 +129,44 @@ impl Grove {
                                     .text_color(rgb(META))
                                     .child(commit.date.clone()),
                             )
-                            .child(
-                                div()
-                                    .w(px(hash_width))
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .font_family(numeric_font.clone())
-                                    .child(commit.oid[..commit.oid.len().min(8)].to_owned()),
-                            )
                             .on_click(cx.listener(move |this, _, _, cx| this.select_history(HistorySelection::Commit(index), cx))),
                     );
                 }
                 if data.commit_list.is_empty() {
                     body = body.child(self.notice("No commits on this worktree (unborn HEAD)"));
+                } else if filtering && !body_has_row {
+                    body = body.child(self.notice("No commits match this search"));
                 }
             }
         } else {
             body = body.child(self.notice("Select a worktree to read its history"));
         }
-        v_flex().size_full().child(head).child(body)
+        v_flex().size_full().child(head).child(self.search_bar(SearchPanel::Commits, cx)).child(body)
     }
+}
+
+fn history_dot() -> AnyElement {
+    div()
+        .w(px(36.))
+        .flex_shrink_0()
+        .child(
+            canvas(
+                |_, _, _| (),
+                |bounds, _, window, _| {
+                    let center = point(bounds.origin.x + px(18.), bounds.origin.y + bounds.size.height / 2.);
+                    window.paint_quad(quad(
+                        Bounds::new(center - point(px(3.), px(3.)), size(px(6.), px(6.))),
+                        px(3.),
+                        rgb(ACCENT),
+                        px(0.),
+                        rgb(ACCENT),
+                        BorderStyle::Solid,
+                    ));
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
 }
 
 fn commit_graph(row: &grove_core::commit_graph::GraphRow, width: f32) -> impl IntoElement {
@@ -155,7 +178,7 @@ fn commit_graph(row: &grove_core::commit_graph::GraphRow, width: f32) -> impl In
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                let x = |lane: usize| bounds.origin.x + px(12. + lane as f32 * 12.);
+                let x = |lane: usize| bounds.origin.x + px(18. + lane as f32 * 12.);
                 let mid = bounds.origin.y + bounds.size.height / 2.;
                 let mut path = PathBuilder::stroke(px(1.3));
                 for (before, after) in &pass_list {

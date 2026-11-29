@@ -75,6 +75,9 @@ pub use review::PullState;
 pub use review::ReviewComment;
 pub use review::ReviewNote;
 pub use rows::Place;
+pub use rows::VisibleLine;
+pub use rows::hunk_rows;
+pub use rows::visible_lines;
 pub use tags::GitTag;
 pub use tags::Stash;
 pub use tags::StashAction;
@@ -84,6 +87,7 @@ pub use viewer::DiffLayout;
 pub use viewer::DiffScrollHandle;
 pub use viewer::DiffSide;
 pub use viewer::DiffViewer;
+pub use viewer::FindSpan;
 
 /// Core's test setup with this chapter's keys.
 #[cfg(all(test, feature = "test-support"))]

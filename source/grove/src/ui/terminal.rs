@@ -12,6 +12,12 @@ fn session_index(session_list: &[Session], id: usize) -> Option<usize> {
 
 impl Grove {
     pub(super) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.view().selected_worktree.clone().unwrap_or_else(|| self.view().root.clone());
+        self.spawn_terminal(cwd, window, cx);
+    }
+
+    /// Opens the dock on a shell already `cd`-ed to `cwd`, used by context menus.
+    pub(super) fn spawn_terminal(&mut self, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             return;
         }
@@ -24,7 +30,6 @@ impl Grove {
         let workspace_id = view.id;
         let session_id = view.next_session_id;
         view.next_session_id = session_id.checked_add(1).expect("terminal identity exhausted");
-        let cwd = view.selected_worktree.clone().unwrap_or_else(|| view.root.clone());
         let session = Session::spawn(session_id, cwd, &self.settings.terminal, cx);
         view.session_list.push(session);
         view.state.session = Some(session_id);

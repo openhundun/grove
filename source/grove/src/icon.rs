@@ -38,12 +38,8 @@ struct Theme {
     file: SharedString,
     folder: SharedString,
     expanded: SharedString,
-    root: SharedString,
-    root_expanded: SharedString,
     file_name_map: HashMap<String, SharedString>,
     extension_map: HashMap<String, SharedString>,
-    folder_map: HashMap<String, SharedString>,
-    expanded_map: HashMap<String, SharedString>,
 }
 
 static THEME: LazyLock<Theme> = LazyLock::new(|| {
@@ -71,12 +67,8 @@ static THEME: LazyLock<Theme> = LazyLock::new(|| {
         file: resolve(manifest["file"].as_str().unwrap()),
         folder: resolve(manifest["folder"].as_str().unwrap()),
         expanded: resolve(manifest["folderExpanded"].as_str().unwrap()),
-        root: resolve(manifest["rootFolder"].as_str().unwrap()),
-        root_expanded: resolve(manifest["rootFolderExpanded"].as_str().unwrap()),
         file_name_map: associations("fileNames"),
         extension_map: associations("fileExtensions"),
-        folder_map: associations("folderNames"),
-        expanded_map: associations("folderNamesExpanded"),
     }
 });
 
@@ -101,18 +93,10 @@ pub fn file(path: &Path, size: f32) -> AnyElement {
     image(icon.unwrap_or(&theme.file).clone(), size)
 }
 
-pub fn folder(path: &Path, open: bool, root: bool, size: f32) -> AnyElement {
+/// One neutral folder glyph for every directory, as IntelliJ draws its tree nodes.
+pub fn folder(open: bool, size: f32) -> AnyElement {
     let theme = &*THEME;
-    let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-    let parent = path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-    let default = match (root, open) {
-        (true, true) => &theme.root_expanded,
-        (true, false) => &theme.root,
-        (false, true) => &theme.expanded,
-        (false, false) => &theme.folder,
-    };
-    let map = if open { &theme.expanded_map } else { &theme.folder_map };
-    image(association(map, &name, &parent).unwrap_or(default).clone(), size)
+    image(if open { theme.expanded.clone() } else { theme.folder.clone() }, size)
 }
 
 fn image(path: SharedString, size: f32) -> AnyElement {

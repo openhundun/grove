@@ -19,6 +19,7 @@ use ely_editor::CodeEditor;
 use ely_editor::LineNumbers;
 use ely_git::DiffLayout;
 use ely_git::DiffScrollHandle;
+use ely_git::DiffSide;
 use ely_git::DiffViewer;
 use ely_git::Stretch;
 use gpui_kit::assets::IconName;
@@ -39,6 +40,8 @@ use grove_runtime::bus;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::ops::Range;
+use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -66,7 +69,7 @@ const CHROME: f32 = 28.;
 /// Dashed tree guides sit one hairline above the panel surface.
 const TREE_GUIDE: u32 = 0xd2d2d7;
 
-actions!(grove, [ChangesMode, FilesMode, TerminalMode, HistoryMode, ToggleDock, NewTerminal]);
+actions!(grove, [ChangesMode, FilesMode, TerminalMode, HistoryMode, ToggleDock, NewTerminal, FindInFile]);
 #[derive(Clone, Copy)]
 enum DragAxis {
     Column,
@@ -79,6 +82,7 @@ enum SearchPanel {
     Changes,
     Files,
     Sessions,
+    Commits,
 }
 
 impl SearchPanel {
@@ -88,6 +92,7 @@ impl SearchPanel {
             Self::Changes => 1,
             Self::Files => 2,
             Self::Sessions => 3,
+            Self::Commits => 4,
         }
     }
 }
@@ -107,6 +112,7 @@ struct FileView {
     _editor_observation: Option<Subscription>,
     diff: Option<Rc<Vec<Stretch>>>,
     diff_open: HashSet<usize>,
+    diff_change: Option<usize>,
     diff_scroll: DiffScrollHandle,
     markdown_preview: bool,
     error: Option<String>,
@@ -138,7 +144,7 @@ struct WorkspaceView {
     repo_scroll: ScrollHandle,
     commit_scroll: ScrollHandle,
     file_scroll: ScrollHandle,
-    search_input_list: [Option<Entity<TextInput>>; 4],
+    search_input_list: [Option<Entity<TextInput>>; 5],
     search_subscription_list: Vec<Subscription>,
     session_list: Vec<Session>,
     next_session_id: usize,
@@ -179,7 +185,7 @@ impl WorkspaceView {
             repo_scroll: ScrollHandle::new(),
             commit_scroll: ScrollHandle::new(),
             file_scroll: ScrollHandle::new(),
-            search_input_list: [None, None, None, None],
+            search_input_list: [None, None, None, None, None],
             search_subscription_list: Vec::new(),
             session_list: Vec::new(),
             next_session_id: 0,
@@ -229,6 +235,33 @@ impl Render for MemoryMeter {
     }
 }
 
+/// Which detail surface the find box searches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FindTarget {
+    Preview,
+    Diff,
+}
+
+/// One hit in the detail surface: a preview byte range or a visible diff row.
+#[derive(Clone, Debug)]
+struct FindMatch {
+    row: Option<usize>,
+    pane: Option<DiffSide>,
+    range: Range<usize>,
+}
+
+#[derive(Default)]
+struct FindState {
+    visible: bool,
+    target: Option<FindTarget>,
+    input: Option<Entity<TextInput>>,
+    subscription: Option<Subscription>,
+    query: String,
+    matches: Vec<FindMatch>,
+    current: usize,
+    error: Option<String>,
+}
+
 pub struct Grove {
     workspace_list: Vec<WorkspaceView>,
     active: usize,
@@ -243,6 +276,7 @@ pub struct Grove {
     _settings_subscription: Subscription,
     settings_open: bool,
     memory_meter: Entity<MemoryMeter>,
+    find: FindState,
     _memory_task: Option<Task<()>>,
     _activation_subscription: Option<Subscription>,
 }
@@ -281,6 +315,7 @@ impl Grove {
             _settings_subscription: settings_subscription,
             settings_open: false,
             memory_meter,
+            find: FindState::default(),
             _memory_task: None,
             _activation_subscription: None,
         };
@@ -401,6 +436,9 @@ impl Grove {
     fn set_diff_layout(&mut self, workspace: usize, split: bool, cx: &mut Context<Self>) {
         self.workspace_list[workspace].state.split = split;
         self.settings.diff_panel.view_mode = if split { DiffViewMode::Split } else { DiffViewMode::Unified };
+        if self.find.visible && self.find.target == Some(FindTarget::Diff) {
+            self.recompute_find(cx);
+        }
         self.persist_settings(cx);
     }
 
@@ -413,6 +451,9 @@ impl Grove {
             }
         }
         self.settings.diff_panel.context_mode = if full { DiffContextMode::Full } else { DiffContextMode::Collapsed };
+        if self.find.visible && self.find.target == Some(FindTarget::Diff) {
+            self.recompute_find(cx);
+        }
         self.persist_settings(cx);
     }
 
@@ -424,6 +465,9 @@ impl Grove {
             return;
         };
         if matches!(file.diff.as_ref().and_then(|diff| diff.get(stretch)), Some(Stretch::Folded(_))) && file.diff_open.insert(stretch) {
+            if self.find.visible && self.find.target == Some(FindTarget::Diff) {
+                self.recompute_find(cx);
+            }
             cx.notify();
         }
     }
@@ -447,6 +491,9 @@ impl Grove {
         }
         if let Some(file) = view.file_map.get_mut(key) {
             file.diff_open.remove(&stretch);
+        }
+        if self.find.visible && self.find.target == Some(FindTarget::Diff) {
+            self.recompute_find(cx);
         }
         cx.notify();
     }
@@ -761,6 +808,7 @@ impl Grove {
                             _editor_observation: None,
                             diff: None,
                             diff_open: HashSet::new(),
+                            diff_change: None,
                             diff_scroll: DiffScrollHandle::default(),
                             markdown_preview: false,
                             error: None,
@@ -824,6 +872,9 @@ impl Grove {
         self.request(index, ReadRequest::File { root, path, revision, file }, cx);
     }
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.find.visible {
+            self.close_find(cx);
+        }
         self.state_mut().set_mode(mode);
         self.workspace_list[self.active].terminal_focus = false;
         self.load_file(self.active, cx);
@@ -869,6 +920,27 @@ impl Grove {
         let root = view.root.clone();
         self.request(self.active, ReadRequest::Worktree { root, path }, cx);
     }
+    fn open_worktree_changes(&mut self, repo: usize, worktree: usize, cx: &mut Context<Self>) {
+        if self.state().repo != repo || self.state().worktree != worktree {
+            self.select_worktree(repo, worktree, cx);
+        }
+        self.set_mode(Mode::Changes, cx);
+    }
+
+    /// Opens a known file in the Files or Changes view, used by file context menus.
+    fn open_path_in_mode(&mut self, path: PathBuf, files: bool, cx: &mut Context<Self>) {
+        self.set_mode(if files { Mode::Files } else { Mode::Changes }, cx);
+        let view = &self.workspace_list[self.active];
+        let index = if files {
+            view.worktree_data.as_ref().and_then(|data| data.file_list.iter().position(|file| file == &path))
+        } else {
+            view.history_data.as_ref().and_then(|data| data.file_list.iter().position(|file| file.path == path))
+        };
+        if let Some(index) = index {
+            self.select_file(index, cx);
+        }
+    }
+
     fn open_worktree_files(&mut self, repo: usize, worktree: usize, cx: &mut Context<Self>) {
         if self.state().repo != repo || self.state().worktree != worktree {
             self.select_worktree(repo, worktree, cx);
@@ -891,18 +963,23 @@ impl Grove {
         cx.notify();
     }
     fn select_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.find.visible {
+            self.close_find(cx);
+        }
         let view = &mut self.workspace_list[self.active];
         if view.state.mode == Mode::Files {
             view.state.fs_file = index;
             view.selected_fs_file = view.worktree_data.as_ref().and_then(|data| data.file_list.get(index)).cloned();
             if let Some(path) = &view.selected_fs_file {
                 view.files_tree.reveal_file(path, &mut view.state.files_panel);
+                view.changes_tree.reveal_file(path, &mut view.state.changes_panel);
             }
         } else {
             view.state.file = FileSelection::File(index);
             view.selected_file = view.history_data.as_ref().and_then(|data| data.file_list.get(index)).map(|file| file.path.clone());
             if let Some(path) = &view.selected_file {
                 view.changes_tree.reveal_file(path, &mut view.state.changes_panel);
+                view.files_tree.reveal_file(path, &mut view.state.files_panel);
             }
         }
         self.load_file(self.active, cx);
@@ -914,6 +991,7 @@ impl Grove {
             (SearchPanel::Changes, "Search Changes"),
             (SearchPanel::Files, "Search Files"),
             (SearchPanel::Sessions, "Search Sessions"),
+            (SearchPanel::Commits, "Search Commits"),
         ] {
             if self.view().search_input_list[panel.index()].is_some() {
                 continue;
@@ -934,6 +1012,11 @@ impl Grove {
                     SearchPanel::Changes => &mut state.changes_panel,
                     SearchPanel::Files => &mut state.files_panel,
                     SearchPanel::Sessions => &mut state.sessions_panel,
+                    SearchPanel::Commits => {
+                        state.commit_query = query;
+                        cx.notify();
+                        return;
+                    }
                 };
                 panel.query = query;
                 cx.notify();
@@ -1216,6 +1299,11 @@ fn blame_date(timestamp: i64, timezone_minutes: i32) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// Shows a path in Finder; Grove is a macOS-only application.
+fn reveal_path(path: &Path) {
+    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+}
+
 impl Render for Grove {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.hydrate(window, cx);
@@ -1341,6 +1429,11 @@ impl Render for Grove {
             .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
                 if !this.settings_open {
                     this.new_terminal(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FindInFile, window, cx| {
+                if !this.settings_open {
+                    this.open_find(window, cx);
                 }
             }))
             .child(

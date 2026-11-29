@@ -31,12 +31,17 @@ pub(crate) enum Cell {
     Blank,
 }
 
-/// Columns an attribution label spans in a preview gutter.
-const BLAME_COLUMNS: usize = 22;
+/// Minimum attribution width, enough for `yyyy-MM-dd` plus a short name.
+const BLAME_MIN_COLUMNS: usize = 16;
 
 impl CodeEditor {
     /// Columns the gutter spans: attribution, a breakpoint slot, the number, a fold chevron and the git bar.
     pub(crate) fn gutter_columns(&self) -> usize {
+        if self.blame_columns() > 0 {
+            // Attribution, one space, the number, one space and the fold control. The editor adds
+            // the final one-space gap between gutter and code, so no slack may remain inside here.
+            return self.blame_columns() + 1 + self.digits() + 1 + 1;
+        }
         let numbers = match self.options.numbers {
             LineNumbers::Hidden => 5,
             _ => self.digits() + 6,
@@ -44,9 +49,14 @@ impl CodeEditor {
         numbers + self.blame_columns()
     }
 
-    /// Columns attribution takes; none unless the owner set blame labels.
+    /// Columns attribution takes; none unless the owner set blame labels. The width follows the
+    /// longest actual label so dates and names are never clipped, and every cell ends on the same
+    /// right edge so the following one-space gap stays visually equal on every row.
     fn blame_columns(&self) -> usize {
-        if self.marks.blame.is_empty() { 0 } else { BLAME_COLUMNS }
+        if self.marks.blame.is_empty() {
+            return 0;
+        }
+        self.marks.blame.iter().flatten().map(|label| label.chars().count()).max().unwrap_or(0).max(BLAME_MIN_COLUMNS).min(48)
     }
 
     /// One line's attribution, when the owner provided it.
@@ -148,10 +158,12 @@ impl CodeEditor {
         };
         let opens = self.frame.folds.iter().any(|(header, _)| *header == line);
         let folded = self.folded.contains(&line);
+        // In the blame layout the fold control owns exactly one digit, so its glyph must fit there.
+        let chevron_size = if self.blame_columns() > 0 { advance } else { px(10.) };
         let chevron = opens.then(|| {
             svg()
                 .data(IconName::ChevronRight.svg())
-                .size(px(10.))
+                .size(chevron_size)
                 .flex_none()
                 .text_color(colors.fg_subtle)
                 .when(!folded, |chevron| chevron.with_transformation(Transformation::rotate(radians(FRAC_PI_2))))
@@ -161,6 +173,38 @@ impl CodeEditor {
         let toggle = entity.clone();
         let git = self.git_color(line, cx);
         let number = self.number(line);
+        if self.blame_columns() > 0 {
+            let blame_width = advance * self.blame_columns() as f32;
+            let blame = blame.map(|blame| blame.w(blame_width).pl_0().pr_0().text_right());
+            let chevron_slot = frame()
+                .id(("chevron", line))
+                .w(advance)
+                .justify_center()
+                .when(opens, |slot| {
+                    let toggle = entity.clone();
+                    slot.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        window.prevent_default();
+                        toggle.update(cx, |editor, cx| editor.toggle_fold(line, cx));
+                    })
+                })
+                .children(chevron);
+            return base
+                .children(blame)
+                .child(div().flex_none().w(advance))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(advance * self.digits() as f32)
+                        .text_right()
+                        .whitespace_nowrap()
+                        .when(current, |number| number.text_color(colors.fg))
+                        .child(number),
+                )
+                .child(div().flex_none().w(advance))
+                .child(chevron_slot)
+                .child(div().flex_none().w_0p5().h_full().when_some(git, |bar, color| bar.bg(color)))
+                .into_any_element();
+        }
         base.children(blame)
             .child(
                 frame()

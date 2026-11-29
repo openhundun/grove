@@ -1,8 +1,267 @@
 use super::*;
+use ely_editor::FindOptions;
+use ely_editor::FindWidget;
+use ely_editor::find_all;
+use ely_git::FindSpan;
+use ely_git::hunk_rows;
+use ely_git::visible_lines;
+use gpui::Hsla;
+use gpui::ScrollStrategy;
+use gpui::rgba;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::scroll::ScrollbarMode;
 
 impl Grove {
+    /// The visible detail surface a find box can search right now.
+    fn find_target(&self) -> Option<FindTarget> {
+        let file = self.view().file_key.as_ref().and_then(|key| self.view().file_map.get(key))?;
+        match self.state().mode {
+            Mode::Files => {
+                let markdown = super::markdown::is_markdown(&file.data.path) && matches!(&file.data.content, FileContent::Text(_));
+                if markdown && file.markdown_preview {
+                    return None;
+                }
+                file.editor.as_ref().map(|_| FindTarget::Preview)
+            }
+            Mode::Changes => file.diff.as_ref().filter(|stretches| !stretches.is_empty()).map(|_| FindTarget::Diff),
+        }
+    }
+
+    fn preview_editor(&self) -> Option<Entity<CodeEditor>> {
+        self.view().file_key.as_ref().and_then(|key| self.view().file_map.get(key)).and_then(|file| file.editor.clone())
+    }
+
+    pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.find_target() else {
+            return;
+        };
+        if self.find.input.is_none() {
+            let input = cx.new(|cx| TextInput::new(window, cx).placeholder("Find in file").label("Find in file"));
+            let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+                if *event == InputEvent::Changed {
+                    this.recompute_find(cx);
+                }
+            });
+            self.find.input = Some(input);
+            self.find.subscription = Some(subscription);
+        }
+        self.find.visible = true;
+        self.find.target = Some(target);
+        if let Some(input) = self.find.input.clone() {
+            let focus = input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        self.recompute_find(cx);
+    }
+
+    pub(super) fn close_find(&mut self, cx: &mut Context<Self>) {
+        if !self.find.visible {
+            return;
+        }
+        self.find.visible = false;
+        self.find.matches.clear();
+        self.find.current = 0;
+        self.find.error = None;
+        if let Some(editor) = self.preview_editor() {
+            editor.update(cx, |editor, cx| editor.set_backgrounds(Vec::new(), cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn recompute_find(&mut self, cx: &mut Context<Self>) {
+        if !self.find.visible {
+            return;
+        }
+        let Some(target) = self.find.target else {
+            return;
+        };
+        let query = self.find.input.as_ref().map(|input| input.read(cx).text().to_string()).unwrap_or_default();
+        self.find.query = query.clone();
+        let mut matches = Vec::new();
+        let mut error = None;
+        if !query.is_empty() {
+            match target {
+                FindTarget::Preview => {
+                    let Some(editor) = self.preview_editor() else {
+                        return;
+                    };
+                    let text = editor.read(cx).text().to_string();
+                    match find_all(&text, &query, FindOptions::default()) {
+                        Ok(found) => matches = found.into_iter().map(|range| FindMatch { row: None, pane: None, range }).collect(),
+                        Err(message) => error = Some(message),
+                    }
+                }
+                FindTarget::Diff => {
+                    let Some(file) = self.view().file_key.as_ref().and_then(|key| self.view().file_map.get(key)) else {
+                        return;
+                    };
+                    let Some(stretches) = file.diff.as_ref() else {
+                        return;
+                    };
+                    let split = self.state().split;
+                    let full = self.state().diff_full;
+                    let layout = if split { DiffLayout::Split } else { DiffLayout::Unified };
+                    let open: Vec<usize> = if full {
+                        (0..stretches.len()).filter(|index| matches!(stretches[*index], Stretch::Folded(_))).collect()
+                    } else {
+                        file.diff_open.iter().copied().collect()
+                    };
+                    for line in visible_lines(stretches, layout, &open, !full) {
+                        match find_all(&line.text, &query, FindOptions::default()) {
+                            Ok(found) => {
+                                for range in found {
+                                    matches.push(FindMatch { row: Some(line.row), pane: line.pane, range });
+                                }
+                            }
+                            Err(message) => {
+                                error = Some(message);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.find.matches = matches;
+        self.find.current = 0;
+        self.find.error = error;
+        self.apply_find(cx);
+        cx.notify();
+    }
+
+    fn step_find(&mut self, next: bool, cx: &mut Context<Self>) {
+        let total = self.find.matches.len();
+        if total == 0 {
+            return;
+        }
+        self.find.current = if next { (self.find.current + 1) % total } else { (self.find.current + total - 1) % total };
+        self.apply_find(cx);
+        cx.notify();
+    }
+
+    fn apply_find(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.find.target else {
+            return;
+        };
+        match target {
+            FindTarget::Preview => {
+                let Some(editor) = self.preview_editor() else {
+                    return;
+                };
+                let text = editor.read(cx).text().to_string();
+                let current = self.find.current;
+                let colors: Vec<(Range<usize>, Hsla)> = self
+                    .find
+                    .matches
+                    .iter()
+                    .enumerate()
+                    .map(|(index, hit)| {
+                        let color = if index == current { rgba(0xff9f0a88) } else { rgba(0xffd60a55) };
+                        (hit.range.clone(), color.into())
+                    })
+                    .collect();
+                let line = self
+                    .find
+                    .matches
+                    .get(current)
+                    .map(|hit| text[..hit.range.start].bytes().filter(|byte| *byte == b'\n').count())
+                    .unwrap_or(0);
+                let has_match = !self.find.matches.is_empty();
+                editor.update(cx, |editor, cx| {
+                    editor.set_backgrounds(colors, cx);
+                    if has_match {
+                        editor.scroll_line_to_top(line);
+                    }
+                });
+            }
+            FindTarget::Diff => {
+                if let Some(row) = self.find.matches.get(self.find.current).and_then(|hit| hit.row) {
+                    self.scroll_diff_to_row(row);
+                }
+            }
+        }
+    }
+
+    fn scroll_diff_to_row(&self, row: usize) {
+        let Some(file) = self.view().file_key.as_ref().and_then(|key| self.view().file_map.get(key)) else {
+            return;
+        };
+        let scroll = file.diff_scroll.clone();
+        if self.state().split {
+            scroll.left().scroll_to_item(row, ScrollStrategy::Center);
+            scroll.right().scroll_to_item(row, ScrollStrategy::Center);
+        } else {
+            scroll.unified().scroll_to_item(row, ScrollStrategy::Center);
+        }
+    }
+
+    fn diff_find_spans(&self) -> Vec<FindSpan> {
+        if !self.find.visible || self.find.target != Some(FindTarget::Diff) {
+            return Vec::new();
+        }
+        self.find
+            .matches
+            .iter()
+            .enumerate()
+            .filter_map(|(index, hit)| hit.row.map(|row| FindSpan { row, pane: hit.pane, range: hit.range.clone(), current: index == self.find.current }))
+            .collect()
+    }
+
+    fn find_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(input) = self.find.input.as_ref() else {
+            return div().into_any_element();
+        };
+        let total = self.find.matches.len();
+        let current = if total > 0 { Some(self.find.current.min(total - 1)) } else { None };
+        let owner = cx.entity().downgrade();
+        let step_owner = owner.clone();
+        let close_owner = owner;
+        let mut widget = FindWidget::new("grove-find", input, current, total)
+            .on_step(move |next, _, cx| {
+                let _ = step_owner.update(cx, |this, cx| this.step_find(next, cx));
+            })
+            .on_close(move |_, cx| {
+                let _ = close_owner.update(cx, |this, cx| this.close_find(cx));
+            });
+        if let Some(error) = &self.find.error {
+            widget = widget.error(error.clone());
+        }
+        div().absolute().top(px(6.)).right(px(12.)).child(widget).into_any_element()
+    }
+
+    fn navigate_diff(&mut self, workspace_id: usize, file_key: &FileKey, target: usize, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace_list.iter_mut().find(|workspace| workspace.id == workspace_id) else {
+            return;
+        };
+        let split = workspace.state.split;
+        let full = workspace.state.diff_full;
+        let Some(file) = workspace.file_map.get_mut(file_key) else {
+            return;
+        };
+        let Some(stretches) = file.diff.as_ref() else {
+            return;
+        };
+        let layout = if split { DiffLayout::Split } else { DiffLayout::Unified };
+        let open: Vec<usize> = if full {
+            (0..stretches.len()).filter(|index| matches!(stretches[*index], Stretch::Folded(_))).collect()
+        } else {
+            file.diff_open.iter().copied().collect()
+        };
+        let Some(row) = hunk_rows(stretches, layout, &open, !full).get(target).copied() else {
+            return;
+        };
+        file.diff_change = Some(target);
+        let scroll = file.diff_scroll.clone();
+        if split {
+            scroll.left().scroll_to_item(row, ScrollStrategy::Center);
+            scroll.right().scroll_to_item(row, ScrollStrategy::Center);
+        } else {
+            scroll.unified().scroll_to_item(row, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
     pub(super) fn detail(&self, cx: &mut Context<Self>) -> AnyElement {
         let message = self.state().mode == Mode::Changes && self.state().file == FileSelection::Message;
         let (title, refresh_id, refresh_label, refresh_target) = if message {
@@ -97,6 +356,10 @@ impl Grove {
                         })),
                     )
                 })
+                .child(
+                    self.icon_button("preview-find", IconName::Search, "Find in preview")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
+                )
                 .child(self.refresh_button("refresh-preview", "Refresh file preview", RefreshTarget::File, cx));
             let body = match (&file.data.content, preview) {
                 (FileContent::Text(source), true) => div()
@@ -115,26 +378,63 @@ impl Grove {
                     .map(|editor| editor_view(editor, cx).into_any_element())
                     .unwrap_or_else(|| self.notice(content_notice(&file.data.content))),
             };
-            return v_flex()
-                .size_full()
+            let show_find = self.find.visible && self.find.target == Some(FindTarget::Preview);
+            let body_box = div()
+                .relative()
+                .flex_1()
                 .min_w_0()
                 .min_h_0()
                 .overflow_hidden()
-                .child(head)
-                .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().child(body))
-                .into_any_element();
+                .child(body)
+                .when(show_find, |body_box| body_box.child(self.find_overlay(cx)));
+            return v_flex().size_full().min_w_0().min_h_0().overflow_hidden().child(head).child(body_box).into_any_element();
         }
         let split = self.state().split;
         let full = self.state().diff_full;
         let workspace_id = self.view().id;
         let file_key = self.view().file_key.as_ref().unwrap().clone();
         let close_file_key = file_key.clone();
+        let previous_key = file_key.clone();
+        let next_key = file_key.clone();
         let owner = cx.entity().downgrade();
         let close_owner = owner.clone();
         let workspace = self.active;
+        let diff_layout = if split { DiffLayout::Split } else { DiffLayout::Unified };
+        let open_stretches: Vec<usize> = match (&file.diff, full) {
+            (Some(stretches), true) => (0..stretches.len()).filter(|index| matches!(stretches[*index], Stretch::Folded(_))).collect(),
+            _ => file.diff_open.iter().copied().collect(),
+        };
+        let change_rows: Vec<usize> = file.diff.as_ref().map(|stretches| hunk_rows(stretches, diff_layout, &open_stretches, !full)).unwrap_or_default();
+        let active_change = file.diff_change.filter(|index| *index < change_rows.len());
+        let previous_target = active_change.and_then(|index| index.checked_sub(1));
+        let next_target = match active_change {
+            Some(index) if index + 1 < change_rows.len() => Some(index + 1),
+            Some(_) => None,
+            None => (!change_rows.is_empty()).then_some(0),
+        };
         let head = self
             .chrome("Diff")
             .child(div().flex_1())
+            .child(
+                self.icon_button("diff-previous", IconName::ChevronUp, "Previous diff in this file")
+                    .disabled(previous_target.is_none())
+                    .when(previous_target.is_none(), |button| button.opacity(0.35))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(target) = previous_target {
+                            this.navigate_diff(workspace_id, &previous_key, target, cx);
+                        }
+                    })),
+            )
+            .child(
+                self.icon_button("diff-next", IconName::ChevronDown, "Next diff in this file")
+                    .disabled(next_target.is_none())
+                    .when(next_target.is_none(), |button| button.opacity(0.35))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(target) = next_target {
+                            this.navigate_diff(workspace_id, &next_key, target, cx);
+                        }
+                    })),
+            )
             .child(
                 self.icon_button(
                     "diff-layout",
@@ -157,7 +457,13 @@ impl Grove {
                 .toggled(full)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_diff_context(workspace, !full, cx))),
             )
+            .child(
+                self.icon_button("diff-find", IconName::Search, "Find in diff")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
+            )
             .child(self.refresh_button("refresh-diff", "Refresh diff", RefreshTarget::File, cx));
+        let find_spans = self.diff_find_spans();
+        let show_find = self.find.visible && self.find.target == Some(FindTarget::Diff);
         let body = file
             .diff
             .as_ref()
@@ -188,6 +494,7 @@ impl Grove {
                             // A fully expanded diff reads as plain source: neither fold hints nor hunk range rows disturb it.
                             .fold_controls(!full)
                             .hunk_headers(!full)
+                            .find_spans(find_spans)
                             .when(super::markdown::is_markdown(&file.data.path), |viewer| viewer.highlighter(super::markdown::diff_highlighter))
                             .font_family(self.settings.editor.font_family.clone())
                             .font_size(self.settings.editor.font_size)
@@ -197,6 +504,7 @@ impl Grove {
                             .track_scroll(&file.diff_scroll)
                             .scrollbars(|handle, _, _| Scrollbar::new(handle).id("file-diff-scrollbar").mode(ScrollbarMode::Always).into_any_element()),
                     )
+                    .when(show_find, |body| body.child(self.find_overlay(cx)))
                     .into_any_element()
             })
             .unwrap_or_else(|| {

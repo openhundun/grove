@@ -15,6 +15,7 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use ui::ChangesMode;
 use ui::FilesMode;
+use ui::FindInFile;
 use ui::Grove;
 use ui::HistoryMode;
 use ui::NewTerminal;
@@ -54,6 +55,7 @@ fn main() {
             KeyBinding::new("cmd-j", ToggleDock, Some("Grove")),
             KeyBinding::new("ctrl-`", TerminalMode, Some("Grove")),
             KeyBinding::new("ctrl-t", NewTerminal, Some("Grove")),
+            KeyBinding::new("cmd-f", FindInFile, Some("Grove")),
         ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

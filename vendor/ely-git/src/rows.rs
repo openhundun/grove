@@ -5,6 +5,7 @@ use super::diff::LineKind;
 use super::diff::Stretch;
 use super::diff::pair_places;
 use super::viewer::DiffLayout;
+use super::viewer::DiffSide;
 use crate::editor::code_colors_with;
 use crate::editor::stack;
 use crate::forms::Syntax;
@@ -66,6 +67,62 @@ fn unchanged_rows(rows: &mut Vec<Shown>, stretch: usize, lines: &[DiffLine], lay
             DiffLayout::Split => Shown::Pair(Some((place, line.clone())), Some((place, line.clone()))),
         }
     }));
+}
+
+/// A row the viewer currently draws, as search sees it.
+#[derive(Clone, Debug)]
+pub struct VisibleLine {
+    /// Monotonic row index in the viewer's uniform list.
+    pub row: usize,
+    /// The split side this text belongs to; `None` in Unified layout.
+    pub pane: Option<DiffSide>,
+    /// The line's text.
+    pub text: String,
+}
+
+/// Every visible line of a diff, in row order; Split rows contribute both panes.
+pub fn visible_lines(stretches: &[Stretch], layout: DiffLayout, open: &[usize], headers: bool) -> Vec<VisibleLine> {
+    let mut lines = Vec::new();
+    for (row, shown) in shown(stretches, layout, open, headers).iter().enumerate() {
+        match shown {
+            Shown::Line(_, line) => lines.push(VisibleLine { row, pane: None, text: line.text.to_string() }),
+            Shown::Pair(left, right) => {
+                if let Some((_, line)) = left {
+                    lines.push(VisibleLine { row, pane: Some(DiffSide::Old), text: line.text.to_string() });
+                }
+                if let Some((_, line)) = right {
+                    lines.push(VisibleLine { row, pane: Some(DiffSide::New), text: line.text.to_string() });
+                }
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// First rendered row of every changed hunk, used by previous/next-diff navigation.
+pub fn hunk_rows(stretches: &[Stretch], layout: DiffLayout, open: &[usize], headers: bool) -> Vec<usize> {
+    let rows = shown(stretches, layout, open, headers);
+    let mut starts = Vec::new();
+    let mut last = None;
+    for (row, shown) in rows.iter().enumerate() {
+        let stretch = match shown {
+            Shown::Line((stretch, _), _) => *stretch,
+            Shown::Pair(left, right) => match left.as_ref().or(right.as_ref()) {
+                Some((place, _)) => place.0,
+                None => continue,
+            },
+            _ => continue,
+        };
+        if last == Some(stretch) {
+            continue;
+        }
+        if matches!(stretches.get(stretch), Some(Stretch::Hunk { .. })) {
+            starts.push(row);
+        }
+        last = Some(stretch);
+    }
+    starts
 }
 
 /// `headers` paints the hunk range rows; a fully expanded diff drops them so the source reads as one file.
@@ -144,6 +201,40 @@ pub(super) fn spoken(line: &DiffLine) -> SharedString {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn visible_lines_split_panes_and_unified_rows() {
+        let stretches = crate::diff::diff("a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\n", 2);
+        let unified = super::visible_lines(&stretches, super::DiffLayout::Unified, &[], false);
+        assert!(!unified.is_empty());
+        assert!(unified.iter().all(|line| line.pane.is_none()), "unified rows have no pane");
+        let split = super::visible_lines(&stretches, super::DiffLayout::Split, &[], false);
+        assert!(split.iter().any(|line| line.pane.is_some()), "split rows name their side");
+    }
+
+    #[test]
+    fn hunk_navigation_targets_each_changed_block() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\n";
+        let new = "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nM\nn\n";
+        let stretches = crate::diff::diff(old, new, 2);
+        let hunks: Vec<usize> = stretches
+            .iter()
+            .enumerate()
+            .filter_map(|(index, stretch)| matches!(stretch, crate::diff::Stretch::Hunk { .. }).then_some(index))
+            .collect();
+        assert_eq!(hunks.len(), 2, "two separated edits make two hunks");
+
+        let mut expected = Vec::new();
+        let mut offset = 0;
+        for index in &hunks {
+            expected.push(offset + 1);
+            if let crate::diff::Stretch::Hunk { lines, .. } = &stretches[*index] {
+                offset += lines.len() + 1;
+            }
+        }
+        assert_eq!(super::hunk_rows(&stretches, super::DiffLayout::Unified, &[], true), expected);
+        assert_eq!(super::hunk_rows(&stretches, super::DiffLayout::Unified, &[], true).len(), 2);
+    }
+
     #[gpui::test]
     fn each_file_colors_as_its_kind_reads(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

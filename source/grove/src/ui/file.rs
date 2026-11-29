@@ -54,6 +54,10 @@ impl FileTreeNode {
             for path in self.path.ancestors().take(self.directory_depth) {
                 panel.set_collapsed(scope, path, false);
             }
+            // A fold copied from the sibling tree may sit on an ancestor outside this compact row.
+            for ancestor in self.path.ancestors().skip(1) {
+                panel.set_collapsed(scope, ancestor, false);
+            }
         }
     }
 }
@@ -121,12 +125,15 @@ impl FileTree {
         }
     }
 
-    /// Whether every directory in the tree is folded; a tree without directories counts as folded.
+    /// Whether every visible directory row is folded; hidden descendants keep their own state
+    /// without confusing the toolbar's expand/collapse icon.
     pub(super) fn all_collapsed(&self, panel: &ListPanelState) -> bool {
-        self.node_list
-            .iter()
-            .filter(|node| matches!(node.kind, FileTreeNodeKind::Directory { .. }))
-            .all(|node| panel.is_collapsed(&self.scope, &node.path))
+        for (_, node) in self.rows(panel) {
+            if matches!(node.kind, FileTreeNodeKind::Directory { .. }) && !panel.is_collapsed(&self.scope, &node.path) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Folds or unfolds every directory in the tree.
@@ -134,6 +141,11 @@ impl FileTree {
         for node in &self.node_list {
             if matches!(node.kind, FileTreeNodeKind::Directory { .. }) {
                 panel.set_collapsed(&self.scope, &node.path, collapsed);
+                if !collapsed {
+                    for ancestor in node.path.ancestors().skip(1) {
+                        panel.set_collapsed(&self.scope, ancestor, false);
+                    }
+                }
             }
         }
     }
@@ -242,7 +254,7 @@ impl Grove {
                     tab_group.child(
                         self.icon_button(
                             if is_files { "files-fold-all" } else { "changes-fold-all" },
-                            if all_collapsed { IconName::UnfoldVertical } else { IconName::FoldVertical },
+                            if all_collapsed { IconName::ChevronsUpDown } else { IconName::ChevronsDownUp },
                             if all_collapsed {
                                 format!("Expand every directory in {title}")
                             } else {
@@ -354,6 +366,18 @@ impl Grove {
                         }))
                         .item(MenuItem::new("Collapse Subtree").on_click(move |_, cx| {
                             let _ = collapse_owner.update(cx, |this, cx| this.set_file_subtree_collapsed(workspace, is_files, node_index, true, cx));
+                        }))
+                        .separator()
+                        .item(MenuItem::new("Open in Terminal").on_click({
+                            let owner = cx.weak_entity();
+                            let path = absolute_path.clone();
+                            move |window, cx| {
+                                let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
+                            }
+                        }))
+                        .item(MenuItem::new("Reveal in Finder").on_click({
+                            let path = absolute_path.clone();
+                            move |_, _| reveal_path(&path)
                         }));
                     row_list.push(
                         ContextMenu::new(("dir-menu", node_index), dir_menu)
@@ -383,10 +407,16 @@ impl Grove {
                                                 .min_w_0()
                                                 .gap(px(4.))
                                                 .refine_style(&typography.style())
-                                                .child(div().flex_shrink_0().child(icon::folder(&node.path, !collapsed, false, 12.)))
+                                                .child(div().flex_shrink_0().child(icon::folder(!collapsed, 12.)))
                                                 .child(div().flex_shrink_0().whitespace_nowrap().child(node.name.clone())),
                                         )
-                                        .on_click(cx.listener(move |this, _, _, cx| this.fold_directory(workspace, is_files, node_index, None, cx)))
+                                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                            // The second event of a double click must not undo the first toggle.
+                                            let single = !matches!(event, ClickEvent::Mouse(mouse) if mouse.down.click_count > 1);
+                                            if single {
+                                                this.fold_directory(workspace, is_files, node_index, None, cx);
+                                            }
+                                        }))
                                         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                                             let collapsed = match event.keystroke.key.as_str() {
                                                 "enter" | "space" => None,
@@ -433,7 +463,34 @@ impl Grove {
                     if let Some(workspace_relative) = workspace_relative {
                         file_menu = file_menu.item(copy_path_item("Copy Workspace Path", workspace_relative));
                     }
-                    let file_menu = file_menu.item(copy_path_item("Copy Absolute Path", absolute));
+                    let file_menu = file_menu
+                        .item(copy_path_item("Copy Absolute Path", absolute))
+                        .separator()
+                        .item(MenuItem::new("Open in Preview").on_click({
+                            let owner = cx.weak_entity();
+                            let path = absolute_path.clone();
+                            move |_, cx| {
+                                let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), true, cx));
+                            }
+                        }))
+                        .item(MenuItem::new("Open in Changes").on_click({
+                            let owner = cx.weak_entity();
+                            let path = absolute_path.clone();
+                            move |_, cx| {
+                                let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), false, cx));
+                            }
+                        }))
+                        .item(MenuItem::new("Open in Terminal").on_click({
+                            let owner = cx.weak_entity();
+                            let path = absolute_path.parent().map(Path::to_path_buf).unwrap_or_else(|| absolute_path.clone());
+                            move |window, cx| {
+                                let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
+                            }
+                        }))
+                        .item(MenuItem::new("Reveal in Finder").on_click({
+                            let path = absolute_path.clone();
+                            move |_, _| reveal_path(&path)
+                        }));
                     row_list.push(
                         ContextMenu::new(("file-menu", index), file_menu)
                             .w_full()
@@ -504,23 +561,13 @@ impl Grove {
     fn toggle_file_tree_collapsed(&mut self, workspace: usize, is_files: bool, cx: &mut Context<Self>) {
         let view = &mut self.workspace_list[workspace];
         let (file_tree, panel) = if is_files {
-            (&view.files_tree, &mut view.state.files_panel)
+            (&view.files_tree, &view.state.files_panel)
         } else {
-            (&view.changes_tree, &mut view.state.changes_panel)
+            (&view.changes_tree, &view.state.changes_panel)
         };
         let collapse = !file_tree.all_collapsed(panel);
-        file_tree.set_all_collapsed(panel, collapse);
-        cx.notify();
-    }
-
-    fn set_file_subtree_collapsed(&mut self, workspace: usize, is_files: bool, node_index: usize, collapsed: bool, cx: &mut Context<Self>) {
-        let view = &mut self.workspace_list[workspace];
-        let (file_tree, panel) = if is_files {
-            (&view.files_tree, &mut view.state.files_panel)
-        } else {
-            (&view.changes_tree, &mut view.state.changes_panel)
-        };
-        file_tree.set_subtree_collapsed(node_index, panel, collapsed);
+        view.files_tree.set_all_collapsed(&mut view.state.files_panel, collapse);
+        view.changes_tree.set_all_collapsed(&mut view.state.changes_panel, collapse);
         cx.notify();
     }
 
@@ -530,9 +577,42 @@ impl Grove {
         let Some(node) = file_tree.node_list.get(node_index) else {
             return;
         };
-        let panel = if is_files { &mut view.state.files_panel } else { &mut view.state.changes_panel };
-        let collapsed = collapsed.unwrap_or_else(|| !node.is_collapsed(&file_tree.scope, panel));
-        node.set_collapsed(&file_tree.scope, panel, collapsed);
+        let collapsed = collapsed.unwrap_or_else(|| {
+            let panel = if is_files { &view.state.files_panel } else { &view.state.changes_panel };
+            !node.is_collapsed(&file_tree.scope, panel)
+        });
+        let scope = file_tree.scope.clone();
+        node.set_collapsed(&scope, &mut view.state.files_panel, collapsed);
+        node.set_collapsed(&scope, &mut view.state.changes_panel, collapsed);
+        cx.notify();
+    }
+
+    fn set_file_subtree_collapsed(&mut self, workspace: usize, is_files: bool, node_index: usize, collapsed: bool, cx: &mut Context<Self>) {
+        let view = &mut self.workspace_list[workspace];
+        let (file_tree, _) = if is_files {
+            (&view.files_tree, &view.state.files_panel)
+        } else {
+            (&view.changes_tree, &view.state.changes_panel)
+        };
+        let Some(node) = file_tree.node_list.get(node_index) else { return };
+        let FileTreeNodeKind::Directory { subtree_end } = node.kind else { return };
+        let path_list: Vec<PathBuf> = file_tree.node_list[node_index..subtree_end]
+            .iter()
+            .filter(|nested| matches!(nested.kind, FileTreeNodeKind::Directory { .. }))
+            .map(|nested| nested.path.clone())
+            .collect();
+        let scope = file_tree.scope.clone();
+        if is_files {
+            file_tree.set_subtree_collapsed(node_index, &mut view.state.files_panel, collapsed);
+            for path in path_list {
+                view.state.changes_panel.set_collapsed(&scope, &path, collapsed);
+            }
+        } else {
+            file_tree.set_subtree_collapsed(node_index, &mut view.state.changes_panel, collapsed);
+            for path in path_list {
+                view.state.files_panel.set_collapsed(&scope, &path, collapsed);
+            }
+        }
         cx.notify();
     }
 }
