@@ -64,6 +64,12 @@ impl Terminal {
         (self.search.all.len(), self.search.current)
     }
 
+    /// Drops the matches and the highlights they drew.
+    pub fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.search = Search::default();
+        cx.notify();
+    }
+
     fn reveal(&mut self, cx: &mut Context<Self>) {
         if let Some(at) = self.search.current {
             let start = *self.search.all[at].start();

@@ -31,6 +31,7 @@ use gpui::Entity;
 use gpui::EventEmitter;
 use gpui::FocusHandle;
 use gpui::Focusable;
+use gpui::FontFeatures;
 use gpui::FontWeight;
 use gpui::IntoElement;
 use gpui::ParentElement;
@@ -75,6 +76,16 @@ pub enum TerminalEvent {
     Open(Target),
     /// Cmd-F: the host shows its find widget.
     Find,
+    /// Cmd-T: the host starts another session, as a terminal app's new tab does.
+    NewSession,
+    /// Cmd-W: the host closes this session, as a terminal app's close surface does.
+    Close,
+    /// Ctrl-Shift-Tab: the host selects the session before this one.
+    PreviousSession,
+    /// Ctrl-Tab: the host selects the session after this one.
+    NextSession,
+    /// Cmd-=/-/0: step the terminal font size, or reset it to the host's default.
+    FontSize(i8),
 }
 
 /// A terminal: a program on a pseudo-terminal, or replayed output, drawn cell by cell. Type to it, drag to select, Cmd-press a link.
@@ -401,6 +412,8 @@ impl Render for Terminal {
         let family = self.font_family.clone().unwrap_or_else(|| theme.mono_family.clone());
         let mut mono = font(family);
         mono.weight = self.font_weight;
+        // The grid advances one cell per glyph, so code ligatures would break its alignment.
+        mono.features = FontFeatures::disable_ligatures();
         let resolved = window.text_system().resolve_font(&mono);
         let advance = match window.text_system().advance(resolved, pixels, 'm') {
             Ok(advance) => advance.width,
@@ -441,6 +454,7 @@ impl Render for Terminal {
             .role(Role::Terminal)
             .aria_label(self.title.clone().unwrap_or_else(|| "Terminal".into()))
             .key_context(input::CONTEXT)
+            .font_features(FontFeatures::disable_ligatures())
             .track_focus(&self.focus)
             .size_full()
             .p_2()

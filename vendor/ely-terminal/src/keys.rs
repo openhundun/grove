@@ -1,18 +1,5 @@
 use gpui::Keystroke;
 
-/// Whether the physical fn key is held now: macOS keeps fn out of the GPUI keystroke for arrows.
-#[cfg(target_os = "macos")]
-fn function_held() -> bool {
-    use objc2_app_kit::NSEvent;
-    use objc2_app_kit::NSEventModifierFlags;
-    NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Function)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn function_held() -> bool {
-    false
-}
-
 /// The bytes a key sends to the shell as xterm does, or none when the app keeps it or text input types it.
 pub(crate) fn bytes(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     let held = &keystroke.modifiers;
@@ -26,27 +13,6 @@ pub(crate) fn bytes(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> 
             "right" => "\x05",
             "backspace" => "\x15",
             "delete" => "\x0b",
-            _ => return None,
-        };
-        return Some(sent.as_bytes().to_vec());
-    }
-    // fn 加方向键在系统层面通常已翻译为 home/end/pageup/pagedown; 其余布局下按同义序列补齐.
-    if !held.platform && !held.control && !held.alt && !held.function && function_held() {
-        let sent = match keystroke.key.as_str() {
-            "left" => "\x01",
-            "right" => "\x05",
-            "up" => "\x1b[5~",
-            "down" => "\x1b[6~",
-            _ => return None,
-        };
-        return Some(sent.as_bytes().to_vec());
-    }
-    if held.function && !held.control && !held.alt {
-        let sent = match keystroke.key.as_str() {
-            "left" => "\x1b[H",
-            "right" => "\x1b[F",
-            "up" => "\x1b[5~",
-            "down" => "\x1b[6~",
             _ => return None,
         };
         return Some(sent.as_bytes().to_vec());
@@ -74,6 +40,9 @@ pub(crate) fn bytes(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> 
         "tab" if held.shift => "\x1b[Z".to_string(),
         "tab" => "\t".to_string(),
         "escape" => "\x1b".to_string(),
+        // Option 在 macOS 上按 Alt 处理 (US 布局的 Ghostty 默认): 左/右方向键按单词移动.
+        "left" if held.alt && !held.control => "\x1bb".to_string(),
+        "right" if held.alt && !held.control => "\x1bf".to_string(),
         "up" => cursor('A'),
         "down" => cursor('B'),
         "right" => cursor('C'),
@@ -97,9 +66,31 @@ pub(crate) fn bytes(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> 
         "f11" => tilde(23),
         "f12" => tilde(24),
         key if held.control => return control(key, held.alt),
+        // Option 组合里剩下的可打印键: ESC 前缀 + 键位字符, 不再送 macOS 组出的特殊符号.
+        key if held.alt => return alt(key, held.shift),
+        // 文本输入负责普通字符; fn 修饰键不参与编码, 所以 fn+方向键就是方向键本身.
         _ => return None,
     };
     Some(sent.into_bytes())
+}
+
+/// Alt with a printable key: Escape and the character the key produces.
+fn alt(key: &str, shift: bool) -> Option<Vec<u8>> {
+    let mut sent = vec![0x1b];
+    let character = match key {
+        "space" => ' ',
+        key => {
+            let mut characters = key.chars();
+            let character = characters.next()?;
+            if characters.next().is_some() {
+                return None;
+            }
+            if shift { character.to_ascii_uppercase() } else { character }
+        }
+    };
+    let mut buffer = [0u8; 4];
+    sent.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+    Some(sent)
 }
 
 /// Ctrl with a letter or symbol: its control code, after Escape when Alt is held too.
@@ -154,12 +145,28 @@ mod tests {
     }
 
     #[test]
-    fn option_arrows_move_by_word() {
-        assert_eq!(sent("alt-left", false), Some(b"\x1b[1;3D".to_vec()));
-        assert_eq!(sent("alt-right", false), Some(b"\x1b[1;3C".to_vec()));
-        assert_eq!(sent("ctrl-left", false), Some(b"\x1b[1;5D".to_vec()));
-        assert_eq!(sent("ctrl-right", false), Some(b"\x1b[1;5C".to_vec()));
-        assert_eq!(sent("ctrl-shift-left", false), Some(b"\x1b[1;6D".to_vec()));
+    fn option_acts_as_alt() {
+        assert_eq!(sent("alt-b", false), Some(b"\x1bb".to_vec()));
+        assert_eq!(sent("alt-f", false), Some(b"\x1bf".to_vec()));
+        assert_eq!(sent("alt-shift-b", false), Some(b"\x1bB".to_vec()));
+        assert_eq!(sent("alt-1", false), Some(b"\x1b1".to_vec()));
+        assert_eq!(sent("alt-space", false), Some(b"\x1b ".to_vec()));
+        assert_eq!(sent("alt-enter", false), Some(b"\x1b\r".to_vec()));
+        assert_eq!(sent("alt-backspace", false), Some(b"\x1b\x7f".to_vec()));
+        assert_eq!(sent("alt-left", false), Some(b"\x1bb".to_vec()), "word left, as Ghostty's macOS default");
+        assert_eq!(sent("alt-right", false), Some(b"\x1bf".to_vec()), "word right, as Ghostty's macOS default");
+        assert_eq!(sent("alt-up", false), Some(b"\x1b[1;3A".to_vec()));
+        assert_eq!(sent("alt-delete", false), Some(b"\x1b[3;3~".to_vec()));
+        assert_eq!(sent("cmd-c", false), None, "copy stays the app's");
+        assert_eq!(sent("cmd-q", false), None, "quitting stays the app's");
+    }
+
+    #[test]
+    fn function_arrows_are_plain_arrows() {
+        assert_eq!(sent("fn-left", false), Some(b"\x1b[D".to_vec()));
+        assert_eq!(sent("fn-right", false), Some(b"\x1b[C".to_vec()));
+        assert_eq!(sent("fn-up", false), Some(b"\x1b[A".to_vec()), "fn reaches page up; the shell's history keys stay arrows");
+        assert_eq!(sent("fn-down", false), Some(b"\x1b[B".to_vec()));
     }
 
     #[test]
@@ -168,16 +175,6 @@ mod tests {
         assert_eq!(sent("cmd-right", false), Some(b"\x05".to_vec()));
         assert_eq!(sent("cmd-backspace", false), Some(b"\x15".to_vec()));
         assert_eq!(sent("cmd-delete", false), Some(b"\x0b".to_vec()));
-        assert_eq!(sent("cmd-c", false), None, "copy stays the app's");
-        assert_eq!(sent("cmd-q", false), None, "quitting stays the app's");
-    }
-
-    #[test]
-    fn function_arrows_fall_back_to_home_and_end() {
-        assert_eq!(sent("fn-left", false), Some(b"\x1b[H".to_vec()));
-        assert_eq!(sent("fn-right", false), Some(b"\x1b[F".to_vec()));
-        assert_eq!(sent("fn-up", false), Some(b"\x1b[5~".to_vec()));
-        assert_eq!(sent("fn-down", false), Some(b"\x1b[6~".to_vec()));
     }
 
     #[test]

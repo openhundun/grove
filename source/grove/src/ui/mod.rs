@@ -235,11 +235,12 @@ impl Render for MemoryMeter {
     }
 }
 
-/// Which detail surface the find box searches.
+/// Which surface the find box searches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FindTarget {
     Preview,
     Diff,
+    Terminal,
 }
 
 /// One hit in the detail surface: a preview byte range or a visible diff row.
@@ -259,6 +260,9 @@ struct FindState {
     query: String,
     matches: Vec<FindMatch>,
     current: usize,
+    /// The terminal's own search holds its matches; the box only mirrors its count.
+    terminal_matches: usize,
+    terminal_current: Option<usize>,
     error: Option<String>,
 }
 
@@ -882,6 +886,7 @@ impl Grove {
     }
 
     fn toggle_dock(&mut self, mode: DockMode, cx: &mut Context<Self>) {
+        self.forget_terminal_find();
         self.state_mut().toggle_dock(mode);
         self.workspace_list[self.active].terminal_focus = self.state().terminal_visible();
         self.drag_axis = None;
@@ -889,6 +894,7 @@ impl Grove {
     }
 
     fn toggle_dock_visibility(&mut self, cx: &mut Context<Self>) {
+        self.forget_terminal_find();
         self.state_mut().toggle_dock_visibility();
         self.workspace_list[self.active].terminal_focus = self.state().terminal_visible();
         self.drag_axis = None;
@@ -1390,6 +1396,8 @@ impl Render for Grove {
             .relative()
             .size_full()
             .key_context("Grove")
+            // 全局禁用连字: 代码和终端按字符读取, 字形合体会让相邻字符难以分辨.
+            .font_features(FontFeatures::disable_ligatures())
             .on_action(cx.listener(|this, _: &ChangesMode, window, cx| {
                 if !this.settings_open {
                     window.focus(&this.focus, cx);

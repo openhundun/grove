@@ -10,9 +10,20 @@ fn session_index(session_list: &[Session], id: usize) -> Option<usize> {
     session_list.iter().position(|session| session.id == id)
 }
 
+/// A session's folder as the workspace writes it: relative inside the workspace, absolute outside.
+fn cwd_label(root: &Path, cwd: &Path) -> String {
+    match cwd.strip_prefix(root) {
+        Ok(rest) if rest.as_os_str().is_empty() => ".".to_owned(),
+        Ok(rest) => rest.display().to_string(),
+        Err(_) => cwd.display().to_string(),
+    }
+}
+
 impl Grove {
+    /// A new session always starts at the workspace root; picking a repository in the tree must
+    /// not move where `+` opens.
     pub(super) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let cwd = self.view().selected_worktree.clone().unwrap_or_else(|| self.view().root.clone());
+        let cwd = self.view().root.clone();
         self.spawn_terminal(cwd, window, cx);
     }
 
@@ -83,7 +94,18 @@ impl Grove {
             }
             match event {
                 TerminalEvent::Exited(_) => this.close_terminal(workspace_id, session_id, window, cx),
-                TerminalEvent::Title(title) if session.observe_title(title.clone(), cx) => cx.notify(),
+                TerminalEvent::Title(title) => {
+                    if session.observe_title(title.clone(), cx) {
+                        cx.notify();
+                    }
+                }
+                // Cmd-T, Cmd-W and the session switches a terminal app keeps on the keyboard.
+                TerminalEvent::NewSession => this.new_terminal(window, cx),
+                TerminalEvent::Close => this.close_terminal(workspace_id, session_id, window, cx),
+                TerminalEvent::PreviousSession => this.cycle_terminal(workspace_id, session_id, -1, window, cx),
+                TerminalEvent::NextSession => this.cycle_terminal(workspace_id, session_id, 1, window, cx),
+                TerminalEvent::Find => this.open_terminal_find(window, cx),
+                TerminalEvent::FontSize(step) => this.adjust_terminal_font(*step, cx),
                 _ => {}
             }
         });
@@ -132,8 +154,38 @@ impl Grove {
         cx.notify();
     }
 
+    /// Cmd-=/-/0 in a terminal changes only that terminal face's size, as Ghostty's does.
+    fn adjust_terminal_font(&mut self, step: i8, cx: &mut Context<Self>) {
+        let current = self.settings.terminal.font_size;
+        let reset = crate::settings::Typography::default().font_size;
+        let next = if step == 0 { reset } else { (current + f32::from(step) * 0.5).clamp(7.0, 24.0) };
+        if (next - current).abs() < f32::EPSILON {
+            return;
+        }
+        let mut value = self.settings.terminal.clone();
+        value.font_size = next;
+        self.set_typography(FontTarget::Terminal, value, cx);
+    }
+
+    /// Selects the session `offset` places from `session_id`, wrapping around the list.
+    fn cycle_terminal(&mut self, workspace_id: usize, session_id: usize, offset: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open || self.view().id != workspace_id {
+            return;
+        }
+        let view = &self.workspace_list[self.active];
+        let Some(position) = session_index(&view.session_list, session_id) else { return };
+        let count = view.session_list.len() as isize;
+        if count < 2 {
+            return;
+        }
+        let next = (position as isize + offset).rem_euclid(count) as usize;
+        let next_id = view.session_list[next].id;
+        self.select_terminal(workspace_id, next_id, window, cx);
+    }
+
     fn close_terminal(&mut self, workspace_id: usize, session_id: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = workspace_index(&self.workspace_list, workspace_id) else { return };
+        self.forget_terminal_find();
         let view = &mut self.workspace_list[index];
         let Some(position) = session_index(&view.session_list, session_id) else { return };
         let session = &view.session_list[position];
@@ -281,7 +333,16 @@ impl Grove {
         let view = self.view();
         let session = view.state.session.and_then(|id| view.session_list.iter().find(|session| session.id == id));
         if let Some(terminal) = session.and_then(|session| session.terminal.as_ref()) {
-            return div().size_full().min_w_0().min_h_0().overflow_hidden().child(terminal.clone()).into_any_element();
+            let show_find = self.find.visible && self.find.target == Some(FindTarget::Terminal);
+            return div()
+                .relative()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .child(terminal.clone())
+                .when(show_find, |body| body.child(self.find_overlay(cx)))
+                .into_any_element();
         }
         let Some(session) = session else { return self.notice("No terminal session selected") };
         let workspace_id = view.id;
@@ -304,9 +365,12 @@ impl Grove {
     pub(super) fn sessions(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = self.view();
         let workspace_id = view.id;
+        let workspace_root = view.root.clone();
         let typography = &self.settings.terminal;
         let row_list = view.session_list.iter().filter(|session| {
-            session.rename_input.is_some() || view.state.sessions_panel.matches_query(session.display_title()) || view.state.sessions_panel.matches_query(&session.launch_cwd.to_string_lossy())
+            session.rename_input.is_some()
+                || view.state.sessions_panel.matches_query(session.display_title())
+                || view.state.sessions_panel.matches_query(&cwd_label(&workspace_root, &session.launch_cwd))
         });
         v_flex()
             .size_full()
@@ -348,7 +412,7 @@ impl Grove {
                                 .whitespace_nowrap()
                                 .text_color(rgb(META))
                                 .refine_style(&self.settings.secondary_ui_style())
-                                .child(session.launch_cwd.to_string_lossy().into_owned()),
+                                .child(cwd_label(&workspace_root, &session.launch_cwd)),
                         )
                         .into_any_element()
                 };
@@ -406,5 +470,20 @@ impl Grove {
                 )
             })))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cwd_label;
+    use std::path::Path;
+
+    #[test]
+    fn session_folders_read_relative_inside_the_workspace() {
+        let root = Path::new("/work/space");
+        assert_eq!(cwd_label(root, Path::new("/work/space")), ".");
+        assert_eq!(cwd_label(root, Path::new("/work/space/atlas")), "atlas");
+        assert_eq!(cwd_label(root, Path::new("/work/space/atlas/src")), "atlas/src");
+        assert_eq!(cwd_label(root, Path::new("/elsewhere/atlas")), "/elsewhere/atlas");
     }
 }

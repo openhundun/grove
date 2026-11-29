@@ -54,6 +54,8 @@ fn main() {
             KeyBinding::new(grove_platform::MODE_KEY_LIST[3], HistoryMode, Some("Grove")),
             KeyBinding::new("cmd-j", ToggleDock, Some("Grove")),
             KeyBinding::new("ctrl-`", TerminalMode, Some("Grove")),
+            // Ghostty's new-tab key opens another terminal session here; ctrl-t stays for parity.
+            KeyBinding::new("cmd-t", NewTerminal, Some("Grove")),
             KeyBinding::new("ctrl-t", NewTerminal, Some("Grove")),
             KeyBinding::new("cmd-f", FindInFile, Some("Grove")),
         ]);

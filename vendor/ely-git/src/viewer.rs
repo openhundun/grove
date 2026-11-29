@@ -33,6 +33,7 @@ use gpui::Bounds;
 use gpui::ClipboardItem;
 use gpui::ElementId;
 use gpui::FocusHandle;
+use gpui::FontFeatures;
 use gpui::FontStyle;
 use gpui::FontWeight;
 use gpui::HighlightStyle;
@@ -675,6 +676,8 @@ impl RenderOnce for DiffViewer {
         let font_weight = self.font_weight;
         let mut code_font = font(family.clone());
         code_font.weight = font_weight;
+        // Diff columns must not merge glyph pairs into ligatures.
+        code_font.features = FontFeatures::disable_ligatures();
         let resolved = window.text_system().resolve_font(&code_font);
         let advance = match window.text_system().advance(resolved, font_size, '0') {
             Ok(advance) => advance.width,

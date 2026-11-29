@@ -31,11 +31,35 @@ use gpui::Window;
 use gpui::actions;
 use std::ops::Range;
 
-actions!(ely_terminal, [SendTab, SendBackTab, Copy, Paste, Clear, PageUp, PageDown, Find]);
+actions!(
+    ely_terminal,
+    [
+        SendTab,
+        SendBackTab,
+        Copy,
+        Paste,
+        Clear,
+        PageUp,
+        PageDown,
+        Find,
+        NewSession,
+        CloseSession,
+        PreviousSession,
+        NextSession,
+        ScrollToTop,
+        ScrollToBottom,
+        EnlargeFont,
+        ShrinkFont,
+        ResetFont
+    ]
+);
 
 pub(crate) const CONTEXT: &str = "ElyTerminal";
 
 /// Tab and Shift-Tab go to the program here, ahead of focus moves; the rest are the app's own.
+///
+/// The key choices follow Ghostty on macOS: Cmd-T opens another session, Cmd-W closes this one,
+/// Ctrl-Tab switches sessions, and Cmd-Home/End/Page Up/Page Down scroll the scrollback.
 ///
 /// Platforms: macOS, Windows, Linux.
 pub fn bind_keys(cx: &mut App) {
@@ -45,7 +69,8 @@ pub fn bind_keys(cx: &mut App) {
     } else {
         ("ctrl-shift-c", "ctrl-shift-v", "ctrl-shift-k", "ctrl-shift-f")
     };
-    cx.bind_keys([
+    let (new, close) = if cfg!(target_os = "macos") { ("cmd-t", "cmd-w") } else { ("ctrl-shift-t", "ctrl-shift-w") };
+    let mut keys = vec![
         KeyBinding::new("tab", SendTab, context),
         KeyBinding::new("shift-tab", SendBackTab, context),
         KeyBinding::new(copy, Copy, context),
@@ -54,7 +79,34 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-pageup", PageUp, context),
         KeyBinding::new("shift-pagedown", PageDown, context),
         KeyBinding::new(find, Find, context),
-    ]);
+        KeyBinding::new(new, NewSession, context),
+        KeyBinding::new(close, CloseSession, context),
+        KeyBinding::new("ctrl-tab", NextSession, context),
+        KeyBinding::new("ctrl-shift-tab", PreviousSession, context),
+    ];
+    if cfg!(target_os = "macos") {
+        keys.extend([
+            KeyBinding::new("cmd-home", ScrollToTop, context),
+            KeyBinding::new("cmd-end", ScrollToBottom, context),
+            KeyBinding::new("cmd-pageup", PageUp, context),
+            KeyBinding::new("cmd-pagedown", PageDown, context),
+            // A US layout reports shift+[ as "{" without the shift modifier.
+            KeyBinding::new("cmd-{", PreviousSession, context),
+            KeyBinding::new("cmd-}", NextSession, context),
+            KeyBinding::new("cmd-=", EnlargeFont, context),
+            KeyBinding::new("cmd-+", EnlargeFont, context),
+            KeyBinding::new("cmd--", ShrinkFont, context),
+            KeyBinding::new("cmd-0", ResetFont, context),
+        ]);
+    } else {
+        keys.extend([
+            KeyBinding::new("ctrl-=", EnlargeFont, context),
+            KeyBinding::new("ctrl-+", EnlargeFont, context),
+            KeyBinding::new("ctrl--", ShrinkFont, context),
+            KeyBinding::new("ctrl-0", ResetFont, context),
+        ]);
+    }
+    cx.bind_keys(keys);
 }
 
 pub(crate) fn listen<E: InteractiveElement>(root: E, cx: &mut Context<Terminal>) -> E {
@@ -65,7 +117,16 @@ pub(crate) fn listen<E: InteractiveElement>(root: E, cx: &mut Context<Terminal>)
         .on_action(cx.listener(|terminal, _: &Clear, _, cx| terminal.clear(cx)))
         .on_action(cx.listener(|terminal, _: &PageUp, _, cx| terminal.scroll(Scroll::PageUp, cx)))
         .on_action(cx.listener(|terminal, _: &PageDown, _, cx| terminal.scroll(Scroll::PageDown, cx)))
+        .on_action(cx.listener(|terminal, _: &ScrollToTop, _, cx| terminal.scroll(Scroll::Top, cx)))
+        .on_action(cx.listener(|terminal, _: &ScrollToBottom, _, cx| terminal.scroll(Scroll::Bottom, cx)))
         .on_action(cx.listener(|_, _: &Find, _, cx| cx.emit(TerminalEvent::Find)))
+        .on_action(cx.listener(|_, _: &NewSession, _, cx| cx.emit(TerminalEvent::NewSession)))
+        .on_action(cx.listener(|_, _: &CloseSession, _, cx| cx.emit(TerminalEvent::Close)))
+        .on_action(cx.listener(|_, _: &PreviousSession, _, cx| cx.emit(TerminalEvent::PreviousSession)))
+        .on_action(cx.listener(|_, _: &NextSession, _, cx| cx.emit(TerminalEvent::NextSession)))
+        .on_action(cx.listener(|_, _: &EnlargeFont, _, cx| cx.emit(TerminalEvent::FontSize(1))))
+        .on_action(cx.listener(|_, _: &ShrinkFont, _, cx| cx.emit(TerminalEvent::FontSize(-1))))
+        .on_action(cx.listener(|_, _: &ResetFont, _, cx| cx.emit(TerminalEvent::FontSize(0))))
         .on_key_down(cx.listener(Terminal::key_down))
         .on_mouse_down(MouseButton::Left, cx.listener(Terminal::press))
         .on_mouse_move(cx.listener(Terminal::moved))
@@ -222,6 +283,12 @@ impl Terminal {
 }
 
 impl EntityInputHandler for Terminal {
+    /// Option is Alt in the terminal, so its combinations are key input, not characters the IME
+    /// should translate: with Option held the input context must not see printable keys.
+    fn accepts_text_input(&self, window: &mut Window, _: &mut Context<Self>) -> bool {
+        !window.modifiers().alt
+    }
+
     fn text_for_range(&mut self, _: Range<usize>, _: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
         None
     }

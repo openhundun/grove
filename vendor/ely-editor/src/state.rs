@@ -22,6 +22,7 @@ use gpui::EventEmitter;
 use gpui::FocusHandle;
 use gpui::Focusable;
 use gpui::Font;
+use gpui::FontFeatures;
 use gpui::FontWeight;
 use gpui::Pixels;
 use gpui::SharedString;
@@ -352,6 +353,8 @@ impl CodeEditor {
     pub(crate) fn code_font(&self, cx: &App) -> Font {
         Font {
             weight: self.options.font_weight,
+            // Code reads column by column; ligatures would blur characters that differ.
+            features: FontFeatures::disable_ligatures(),
             ..font(self.options.font_family.clone().unwrap_or_else(|| cx.theme().mono_family.clone()))
         }
     }

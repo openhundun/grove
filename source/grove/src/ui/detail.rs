@@ -32,20 +32,22 @@ impl Grove {
         self.view().file_key.as_ref().and_then(|key| self.view().file_map.get(key)).and_then(|file| file.editor.clone())
     }
 
-    pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.find_target() else {
+    fn ensure_find_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.input.is_some() {
             return;
-        };
-        if self.find.input.is_none() {
-            let input = cx.new(|cx| TextInput::new(window, cx).placeholder("Find in file").label("Find in file"));
-            let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
-                if *event == InputEvent::Changed {
-                    this.recompute_find(cx);
-                }
-            });
-            self.find.input = Some(input);
-            self.find.subscription = Some(subscription);
         }
+        let input = cx.new(|cx| TextInput::new(window, cx).placeholder("Find").label("Find"));
+        let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if *event == InputEvent::Changed {
+                this.recompute_find(cx);
+            }
+        });
+        self.find.input = Some(input);
+        self.find.subscription = Some(subscription);
+    }
+
+    fn show_find(&mut self, target: FindTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_find_input(window, cx);
         self.find.visible = true;
         self.find.target = Some(target);
         if let Some(input) = self.find.input.clone() {
@@ -55,14 +57,58 @@ impl Grove {
         self.recompute_find(cx);
     }
 
+    pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.find_target() else {
+            return;
+        };
+        self.show_find(target, window, cx);
+    }
+
+    /// Cmd-F in a terminal searches its scrollback, as Ghostty's find does.
+    pub(super) fn open_terminal_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open || !self.state().terminal_visible() || self.terminal_entity().is_none() {
+            return;
+        }
+        self.show_find(FindTarget::Terminal, window, cx);
+    }
+
+    /// Drops a terminal find without focusing anything, for when its session or dock goes away.
+    pub(super) fn forget_terminal_find(&mut self) {
+        if self.find.visible && self.find.target == Some(FindTarget::Terminal) {
+            self.find.visible = false;
+            self.find.matches.clear();
+            self.find.current = 0;
+            self.find.terminal_matches = 0;
+            self.find.terminal_current = None;
+            self.find.error = None;
+        }
+    }
+
+    /// The terminal the dock shows, which a terminal find searches.
+    fn terminal_entity(&self) -> Option<Entity<ely_terminal::Terminal>> {
+        let view = self.view();
+        view.state
+            .session
+            .and_then(|id| view.session_list.iter().find(|session| session.id == id))
+            .and_then(|session| session.terminal.clone())
+    }
+
     pub(super) fn close_find(&mut self, cx: &mut Context<Self>) {
         if !self.find.visible {
             return;
         }
+        let terminal = (self.find.target == Some(FindTarget::Terminal)).then(|| self.terminal_entity()).flatten();
         self.find.visible = false;
         self.find.matches.clear();
         self.find.current = 0;
+        self.find.terminal_matches = 0;
+        self.find.terminal_current = None;
         self.find.error = None;
+        if let Some(terminal) = terminal {
+            terminal.update(cx, |terminal, cx| terminal.clear_search(cx));
+            // The box owned the focus; the dock hands it back to the shell it searched.
+            self.workspace_list[self.active].terminal_focus = true;
+        }
         if let Some(editor) = self.preview_editor() {
             editor.update(cx, |editor, cx| editor.set_backgrounds(Vec::new(), cx));
         }
@@ -79,9 +125,31 @@ impl Grove {
         let query = self.find.input.as_ref().map(|input| input.read(cx).text().to_string()).unwrap_or_default();
         self.find.query = query.clone();
         let mut matches = Vec::new();
+        let mut current = 0;
+        let mut terminal_matches = 0;
+        let mut terminal_current = None;
         let mut error = None;
-        if !query.is_empty() {
+        if target == FindTarget::Terminal {
+            if let Some(terminal) = self.terminal_entity() {
+                let outcome = if query.is_empty() {
+                    terminal.update(cx, |terminal, cx| terminal.clear_search(cx));
+                    Ok(())
+                } else {
+                    terminal.update(cx, |terminal, cx| terminal.find(&query, FindOptions::default(), cx)).map(|_| ())
+                };
+                match outcome {
+                    Ok(()) => {
+                        let (total, at) = terminal.read(cx).matches();
+                        terminal_matches = total;
+                        terminal_current = at;
+                        current = at.unwrap_or(0);
+                    }
+                    Err(message) => error = Some(message),
+                }
+            }
+        } else if !query.is_empty() {
             match target {
+                FindTarget::Terminal => {}
                 FindTarget::Preview => {
                     let Some(editor) = self.preview_editor() else {
                         return;
@@ -124,13 +192,26 @@ impl Grove {
             }
         }
         self.find.matches = matches;
-        self.find.current = 0;
+        self.find.current = current;
+        self.find.terminal_matches = terminal_matches;
+        self.find.terminal_current = terminal_current;
         self.find.error = error;
         self.apply_find(cx);
         cx.notify();
     }
 
     fn step_find(&mut self, next: bool, cx: &mut Context<Self>) {
+        if self.find.target == Some(FindTarget::Terminal) {
+            let Some(terminal) = self.terminal_entity() else {
+                return;
+            };
+            terminal.update(cx, |terminal, cx| terminal.step(next, cx));
+            let (total, at) = terminal.read(cx).matches();
+            self.find.terminal_matches = total;
+            self.find.terminal_current = at;
+            cx.notify();
+            return;
+        }
         let total = self.find.matches.len();
         if total == 0 {
             return;
@@ -180,6 +261,8 @@ impl Grove {
                     self.scroll_diff_to_row(row);
                 }
             }
+            // The grid holds its own matches and scrolls to them when it finds or steps.
+            FindTarget::Terminal => {}
         }
     }
 
@@ -208,12 +291,17 @@ impl Grove {
             .collect()
     }
 
-    fn find_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn find_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(input) = self.find.input.as_ref() else {
             return div().into_any_element();
         };
-        let total = self.find.matches.len();
-        let current = if total > 0 { Some(self.find.current.min(total - 1)) } else { None };
+        let (total, current) = match self.find.target {
+            Some(FindTarget::Terminal) => (self.find.terminal_matches, self.find.terminal_current),
+            _ => {
+                let total = self.find.matches.len();
+                (total, if total > 0 { Some(self.find.current.min(total - 1)) } else { None })
+            }
+        };
         let owner = cx.entity().downgrade();
         let step_owner = owner.clone();
         let close_owner = owner;
