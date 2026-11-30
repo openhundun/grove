@@ -33,6 +33,7 @@ fn main() {
         }
     };
     gpui_kit::application().with_assets(ely_core::Assets::before(icon::Assets)).run(move |cx| {
+        grove_platform::set_app_icon(include_bytes!("../assets/app-icon.png"));
         gpui_kit::init(cx);
         ely_core::init(cx).expect("failed to initialize ELY components");
         ely_editor::bind_keys(cx);

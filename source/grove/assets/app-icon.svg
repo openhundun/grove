@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="grove" x1="168" y1="96" x2="880" y2="928" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#34D399"/>
+      <stop offset="1" stop-color="#065F46"/>
+    </linearGradient>
+  </defs>
+  <rect x="96" y="96" width="832" height="832" rx="186" fill="url(#grove)"/>
+  <g stroke-linejoin="round">
+    <path d="M300 420 L394 660 L206 660 Z" fill="#A7F3D0" stroke="#A7F3D0" stroke-width="24"/>
+    <rect x="278" y="660" width="44" height="140" rx="22" fill="#A7F3D0"/>
+    <path d="M512 240 L642 610 L382 610 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="24"/>
+    <rect x="490" y="610" width="44" height="190" rx="22" fill="#FFFFFF"/>
+    <path d="M724 470 L818 700 L630 700 Z" fill="#A7F3D0" stroke="#A7F3D0" stroke-width="24"/>
+    <rect x="702" y="700" width="44" height="100" rx="22" fill="#A7F3D0"/>
+  </g>
+</svg>

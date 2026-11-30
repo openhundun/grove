@@ -111,3 +111,24 @@ pub fn shell_launch(cwd: &Path) -> ShellLaunch {
         cwd: cwd.to_path_buf(),
     }
 }
+
+/// Sets the Dock icon of this process from PNG bytes. A bundled app also carries the icon in
+/// `Info.plist`; this keeps `cargo run` and a bare binary showing the logo too.
+pub fn set_app_icon(png: &[u8]) {
+    use objc2::AnyThread;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(png);
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    // SAFETY: AppKit is initialized on the main thread here, and `image` is a live NSImage.
+    unsafe {
+        NSApplication::sharedApplication(main_thread).setApplicationIconImage(Some(&image));
+    }
+}
