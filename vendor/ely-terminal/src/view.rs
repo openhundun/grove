@@ -42,6 +42,7 @@ use gpui::Role;
 use gpui::SharedString;
 use gpui::Size;
 use gpui::Styled;
+use gpui::Subscription;
 use gpui::Task;
 use gpui::Window;
 use gpui::div;
@@ -126,6 +127,10 @@ pub struct Terminal {
     pub(crate) rest: Pixels,
     /// Whether a press here started the drag that selects.
     pub(crate) selecting: bool,
+    /// Whether the program took the pointer on the last press; its release goes to the program.
+    pub(crate) mouse_captured: bool,
+    focus_in: Option<Subscription>,
+    focus_out: Option<Subscription>,
     bell: Option<Instant>,
     _events: Task<()>,
 }
@@ -196,6 +201,9 @@ impl Terminal {
             hovered: None,
             rest: Pixels::ZERO,
             selecting: false,
+            mouse_captured: false,
+            focus_in: None,
+            focus_out: None,
             bell: None,
             _events: task,
         }
@@ -406,6 +414,11 @@ impl Drop for Terminal {
 
 impl Render for Terminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_in.is_none() || self.focus_out.is_none() {
+            let focus = self.focus.clone();
+            self.focus_in = Some(cx.on_focus(&focus, window, |terminal, _, _| terminal.report_focus(true)));
+            self.focus_out = Some(cx.on_blur(&focus, window, |terminal, _, _| terminal.report_focus(false)));
+        }
         let theme = cx.theme();
         let ink = Ink::new(&theme.colors);
         let pixels = self.font_size.map(px).unwrap_or_else(|| theme.text_size(TextSize::Sm).to_pixels(window.rem_size()));

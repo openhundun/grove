@@ -1,6 +1,8 @@
 use super::keys;
+use super::keys::Event as KeyEvent;
 use super::links::Target;
 use super::links::links;
+use super::mouse;
 use super::view::Terminal;
 use super::view::TerminalEvent;
 use alacritty_terminal::grid::Scroll;
@@ -19,10 +21,12 @@ use gpui::EntityInputHandler;
 use gpui::InteractiveElement;
 use gpui::KeyBinding;
 use gpui::KeyDownEvent;
+use gpui::KeyUpEvent;
 use gpui::ModifiersChangedEvent;
 use gpui::MouseButton;
 use gpui::MouseDownEvent;
 use gpui::MouseMoveEvent;
+use gpui::MouseUpEvent;
 use gpui::Pixels;
 use gpui::Point;
 use gpui::ScrollEvent;
@@ -128,9 +132,14 @@ pub(crate) fn listen<E: InteractiveElement>(root: E, cx: &mut Context<Terminal>)
         .on_action(cx.listener(|_, _: &ShrinkFont, _, cx| cx.emit(TerminalEvent::FontSize(-1))))
         .on_action(cx.listener(|_, _: &ResetFont, _, cx| cx.emit(TerminalEvent::FontSize(0))))
         .on_key_down(cx.listener(Terminal::key_down))
+        .on_key_up(cx.listener(Terminal::key_up))
         .on_mouse_down(MouseButton::Left, cx.listener(Terminal::press))
+        .on_mouse_down(MouseButton::Middle, cx.listener(Terminal::press))
+        .on_mouse_down(MouseButton::Right, cx.listener(Terminal::press))
         .on_mouse_move(cx.listener(Terminal::moved))
-        .on_mouse_up(MouseButton::Left, cx.listener(|terminal, _, _, _| terminal.selecting = false))
+        .on_mouse_up(MouseButton::Left, cx.listener(Terminal::release))
+        .on_mouse_up(MouseButton::Middle, cx.listener(Terminal::release))
+        .on_mouse_up(MouseButton::Right, cx.listener(Terminal::release))
         .on_scroll(cx.listener(Terminal::wheel))
         .on_modifiers_changed(cx.listener(|terminal, event: &ModifiersChangedEvent, _, cx| {
             if !event.modifiers.platform && terminal.hovered.take().is_some() {
@@ -167,11 +176,25 @@ impl Terminal {
                 return;
             }
         }
-        let app_cursor = self.term.lock().mode().contains(TermMode::APP_CURSOR);
-        if let Some(bytes) = keys::bytes(&event.keystroke, app_cursor) {
+        let mode = *self.term.lock().mode();
+        let event_type = if event.is_held { KeyEvent::Repeat } else { KeyEvent::Press };
+        if let Some(bytes) = keys::bytes(&event.keystroke, mode, event_type) {
             self.input(bytes, cx);
             cx.stop_propagation();
         }
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let mode = *self.term.lock().mode();
+        if let Some(bytes) = keys::bytes(&event.keystroke, mode, KeyEvent::Release) {
+            self.send(bytes);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Bytes a program hears besides typing: no scrollback jump, no selection change, no repaint.
+    fn send(&mut self, bytes: Vec<u8>) {
+        self.write(bytes);
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
@@ -221,8 +244,23 @@ impl Terminal {
         })
     }
 
-    fn press(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// The cell a mouse report names: its column and its row in the grid.
+    fn address(&self, position: Point<Pixels>) -> (usize, usize) {
+        let (row, cell, _) = self.cell_at(position);
+        (cell.column.0, row)
+    }
+
+    /// Reports this grid gaining or losing focus to a program that asked with DECSET 1004.
+    pub(crate) fn report_focus(&mut self, entered: bool) {
+        let mode = *self.term.lock().mode();
+        if mode.contains(TermMode::FOCUS_IN_OUT) {
+            self.send(if entered { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
+        }
+    }
+
+    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (row, cell, side) = self.cell_at(event.position);
+        window.focus(&self.focus, cx);
         if event.modifiers.platform
             && let Some((_, _, target)) = self.link_at(row, cell.column.0)
         {
@@ -231,6 +269,20 @@ impl Terminal {
                 Target::Url(url) => cx.open_url(url),
                 Target::Path { .. } => cx.emit(TerminalEvent::Open(target)),
             }
+            return;
+        }
+        let mode = *self.term.lock().mode();
+        // A program that takes the pointer hears the press; Shift asks for local selection instead,
+        // as Ghostty's macOS default does.
+        if mouse::reporting(mode) && !event.modifiers.shift {
+            if let Some(report) = mouse::press(event.button, &event.modifiers, cell.column.0, row, mode) {
+                self.mouse_captured = true;
+                self.term.lock().selection = None;
+                self.send(report);
+            }
+            return;
+        }
+        if event.button != MouseButton::Left {
             return;
         }
         let kind = match event.click_count {
@@ -243,8 +295,30 @@ impl Terminal {
         cx.notify();
     }
 
+    fn release(&mut self, event: &MouseUpEvent, _: &mut Window, _cx: &mut Context<Self>) {
+        if !self.mouse_captured {
+            if event.button == MouseButton::Left {
+                self.selecting = false;
+            }
+            return;
+        }
+        let (column, row) = self.address(event.position);
+        let mode = *self.term.lock().mode();
+        if let Some(report) = mouse::release(event.button, &event.modifiers, column, row, mode) {
+            self.send(report);
+        }
+        self.mouse_captured = false;
+    }
+
     fn moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (row, cell, side) = self.cell_at(event.position);
+        let mode = *self.term.lock().mode();
+        if self.mouse_captured || (mouse::reporting(mode) && !event.modifiers.shift) {
+            if let Some(report) = mouse::drag(event.pressed_button, &event.modifiers, cell.column.0, row, mode) {
+                self.send(report);
+            }
+            return;
+        }
         if self.selecting && event.pressed_button == Some(MouseButton::Left) {
             if let Some(selection) = self.term.lock().selection.as_mut() {
                 selection.update(cell, side);
@@ -268,6 +342,15 @@ impl Terminal {
         }
         self.rest -= self.cell.height * lines as f32;
         let mode = *self.term.lock().mode();
+        if mouse::reporting(mode) && !event.modifiers.shift {
+            let (column, row) = self.address(event.position);
+            if let Some(report) = mouse::wheel(lines > 0, &event.modifiers, column, row, mode) {
+                for _ in 0..lines.unsigned_abs() {
+                    self.send(report.clone());
+                }
+            }
+            return;
+        }
         if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
             let arrow: &[u8] = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
                 (true, true) => b"\x1bOA",
@@ -284,9 +367,10 @@ impl Terminal {
 
 impl EntityInputHandler for Terminal {
     /// Option is Alt in the terminal, so its combinations are key input, not characters the IME
-    /// should translate: with Option held the input context must not see printable keys.
+    /// should translate: with Option held the input context must not see printable keys. A grid
+    /// reporting every key as an escape code also types nothing through the input context.
     fn accepts_text_input(&self, window: &mut Window, _: &mut Context<Self>) -> bool {
-        !window.modifiers().alt
+        !window.modifiers().alt && !self.term.lock().mode().contains(TermMode::REPORT_ALL_KEYS_AS_ESC)
     }
 
     fn text_for_range(&mut self, _: Range<usize>, _: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
