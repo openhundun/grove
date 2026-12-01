@@ -401,7 +401,8 @@ fn fold_control(id: &ElementId, fold: &Fold, on_open: &Option<OnIndex>, on_close
         .child(
             svg()
                 .data(if fold.expanded { IconName::Minimize2.svg() } else { IconName::ChevronsUpDown.svg() })
-                .size(px(10.))
+                // The fold control uses the same 12 px glyph box as the other icons.
+                .size(px(12.))
                 .flex_none()
                 .text_color(colors.fg_muted),
         )

@@ -35,6 +35,8 @@ pub(crate) enum Cell {
 
 /// Widest author name the attribution column keeps, in character cells.
 const BLAME_MAX_AUTHOR: usize = 24;
+/// The fold control's glyph box, on the same 12 px scale as every other icon.
+const FOLD_ICON: f32 = 12.;
 
 impl CodeEditor {
     /// Columns the gutter spans: attribution, one space, the numbers and the fold control.
@@ -43,11 +45,12 @@ impl CodeEditor {
         let chevron = usize::from(!self.frame.folds.is_empty());
         let blame = self.blame_columns();
         if blame > 0 {
-            // Attribution, one space, the number, one space and the fold control.
-            return blame + 1 + digits + 1 + chevron;
+            // Attribution, one space, the number, one space and a three-cell fold slot: the
+            // shared icon leaves half a character of air on each side.
+            return blame + 1 + digits + 1 + chevron * 3;
         }
         let breakpoint = if self.options.read_only { 0 } else { 2 };
-        let chevron = chevron * 2;
+        let chevron = chevron * 3;
         let numbers = match self.options.numbers {
             LineNumbers::Hidden => 0,
             _ => digits,
@@ -174,7 +177,7 @@ impl CodeEditor {
         let toggle = entity.clone();
         let git = self.git_color(line, cx);
         let number = self.number(line);
-        let chevron_size = if self.blame_columns() > 0 { advance } else { px(10.) };
+        let chevron_size = px(FOLD_ICON);
         let chevron = opens.then(|| {
             svg()
                 .data(IconName::ChevronRight.svg())
@@ -242,7 +245,7 @@ impl CodeEditor {
                         .child(number),
                 )
                 .child(div().flex_none().w(advance))
-                .children((!self.frame.folds.is_empty()).then(|| fold_slot(advance)))
+                .children((!self.frame.folds.is_empty()).then(|| fold_slot(advance * 3.0)))
                 .child(div().flex_none().w_0p5().h_full().when_some(git, |bar, color| bar.bg(color)))
                 .into_any_element();
         }
@@ -277,7 +280,7 @@ impl CodeEditor {
             );
         }
         gutter
-            .children((!self.frame.folds.is_empty()).then(|| fold_slot(advance * 2.0)))
+            .children((!self.frame.folds.is_empty()).then(|| fold_slot(advance * 3.0)))
             .child(div().flex_none().w_0p5().h_full().when_some(git, |bar, color| bar.bg(color)))
             .into_any_element()
     }

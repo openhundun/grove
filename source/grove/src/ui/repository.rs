@@ -105,7 +105,6 @@ impl Grove {
                     .enumerate()
                     .filter(|(_, worktree)| repo_matches || panel.matches_query(worktree.path.to_string_lossy().as_ref()) || panel.matches_query(&worktree.label()))
                     .collect();
-                let dirty_count = repo.worktree_list.iter().filter(|worktree| worktree.dirty).count();
                 let ahead_sum: usize = repo.worktree_list.iter().filter_map(|worktree| worktree.ahead).sum();
                 let unknown_count = repo.worktree_list.iter().filter(|worktree| worktree_unpushed_unknown(worktree)).count();
                 if tree {
@@ -143,12 +142,7 @@ impl Grove {
                             .child(
                                 div().w_full().flex_shrink_0().child(
                                     ListItem::new(("repo", repo_index))
-                                        .accessibility_label(format!(
-                                            "{} · {} · {} dirty worktrees · {ahead_sum} unpushed commits",
-                                            repo.path.display(),
-                                            repo.common_dir.display(),
-                                            dirty_count
-                                        ))
+                                        .accessibility_label(format!("{} · {} · {ahead_sum} unpushed commits", repo.path.display(), repo.common_dir.display()))
                                         .role(Role::TreeItem)
                                         .aria_level(1)
                                         .aria_expanded(!collapsed)
@@ -176,7 +170,6 @@ impl Grove {
                                                 .refine_style(&typography.style())
                                                 .child(div().flex_shrink_0().child(icon::folder(!collapsed, 12.)))
                                                 .child(div().flex_shrink_0().whitespace_nowrap().child(repo.name.clone()))
-                                                .when(dirty_count > 0, |this| this.child(state_badge(DIRTY_COLOR, format!("●{dirty_count}"))))
                                                 .when(ahead_sum > 0, |this| this.child(state_badge(AHEAD_COLOR, format!("↑{ahead_sum}"))))
                                                 .when(unknown_count > 0, |this| this.child(state_badge(META, "↑?")))
                                                 .when(repo.workspace_root, |this| {
