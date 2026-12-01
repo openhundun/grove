@@ -58,6 +58,7 @@ pub use console::ConsoleEntry;
 pub use console::DebugConsole;
 pub use console::OutputPanel;
 pub use cursor::Selection;
+pub use decor::Blame;
 pub use decor::CodeLens;
 pub use decor::Diagnostic;
 pub use decor::DiffHunk;

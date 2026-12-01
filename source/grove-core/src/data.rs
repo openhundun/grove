@@ -12,6 +12,10 @@ pub struct WorktreeSnapshot {
     pub ahead: Option<usize>,
     /// Commits behind the branch's upstream, when it has one and the count is known.
     pub behind: Option<usize>,
+    /// The branch's upstream, when it tracks one.
+    pub upstream: Option<String>,
+    /// Whether tracked, staged or untracked changes are uncommitted in this checkout.
+    pub dirty: bool,
 }
 impl WorktreeSnapshot {
     pub fn label(&self) -> String {
@@ -62,6 +66,7 @@ pub struct WorktreeData {
     pub head: Option<String>,
     pub ahead: Option<usize>,
     pub behind: Option<usize>,
+    pub upstream: Option<String>,
     pub unstaged_list: Vec<FileChange>,
     pub staged_list: Vec<FileChange>,
     pub commit_list: Vec<CommitSummary>,

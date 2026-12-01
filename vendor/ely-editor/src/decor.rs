@@ -70,6 +70,15 @@ pub struct DiffHunk {
     pub removed: Vec<SharedString>,
 }
 
+/// Who last changed a line, for the read-only preview gutter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blame {
+    /// The commit author, or a note such as `Uncommitted` for working-tree lines.
+    pub author: SharedString,
+    /// The author's local date, when the line belongs to a commit.
+    pub date: Option<SharedString>,
+}
+
 /// A line's state against version control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitMark {

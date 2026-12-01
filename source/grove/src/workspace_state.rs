@@ -30,6 +30,16 @@ pub enum FileSelection {
     File(usize),
 }
 
+impl FileSelection {
+    /// The changed-file index this selection names, when it names one.
+    pub fn file_index(&self) -> Option<usize> {
+        match self {
+            Self::Message => None,
+            Self::File(index) => Some(*index),
+        }
+    }
+}
+
 pub struct ListPanelState {
     pub tree: bool,
     /// 已规范为小写并去除首尾空白；仅影响显示，不改变选择或折叠状态。

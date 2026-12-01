@@ -82,14 +82,15 @@ pub fn discover(root: &Path) -> Result<WorkspaceSnapshot, String> {
             continue;
         }
         let path = worktree_list[0].path.clone();
-        if let Ok(track_map) = branch_track_map(&path) {
-            for worktree in &mut worktree_list {
-                if let Some(branch) = &worktree.branch
-                    && let Some((ahead, behind)) = track_map.get(branch)
-                {
-                    worktree.ahead = Some(*ahead);
-                    worktree.behind = Some(*behind);
+        for worktree in &mut worktree_list {
+            match read_worktree_state(&worktree.path) {
+                Ok(state) => {
+                    worktree.dirty = state.dirty;
+                    worktree.upstream = state.upstream;
+                    worktree.ahead = state.ahead;
+                    worktree.behind = state.behind;
                 }
+                Err(error) => warning_list.push(format!("{}: {error}", worktree.path.display())),
             }
         }
         let workspace_root = worktree_list.iter().any(|worktree| worktree.path == root);
@@ -114,7 +115,16 @@ fn parse_worktrees(byte_list: &[u8]) -> Vec<WorktreeSnapshot> {
             if let Some(worktree) = current.take() {
                 worktree_list.push(worktree);
             }
-            current = Some(WorktreeSnapshot { path: path_from_git_bytes(path), branch: None, head: None, locked: false, ahead: None, behind: None });
+            current = Some(WorktreeSnapshot {
+                path: path_from_git_bytes(path),
+                branch: None,
+                head: None,
+                locked: false,
+                ahead: None,
+                behind: None,
+                upstream: None,
+                dirty: false,
+            });
         } else if let Some(worktree) = &mut current {
             if let Some(head) = field.strip_prefix(b"HEAD ")
                 && !head.iter().all(|byte| *byte == b'0')
@@ -135,28 +145,35 @@ fn parse_worktrees(byte_list: &[u8]) -> Vec<WorktreeSnapshot> {
     worktree_list
 }
 
-/// Each local branch's distance to its upstream, from Git's own tracking count.
-fn branch_track_map(path: &Path) -> Result<BTreeMap<String, (usize, usize)>, String> {
-    let raw = run(path, &["for-each-ref", "--format=%(refname:short)%00%(upstream:track)", "refs/heads"])?;
-    let mut track_map = BTreeMap::new();
-    for line in text(raw)?.lines() {
-        let Some((branch, track)) = line.split_once('\0') else { continue };
-        let Some(inner) = track.trim().strip_prefix('[').and_then(|track| track.strip_suffix(']')) else {
+/// One checkout's cleanliness and distance to its upstream, from Git's own branch header.
+struct WorktreeState {
+    upstream: Option<String>,
+    ahead: Option<usize>,
+    behind: Option<usize>,
+    dirty: bool,
+}
+
+/// Reads a checkout's porcelain branch header: upstream, ahead/behind and whether anything is uncommitted.
+fn read_worktree_state(path: &Path) -> Result<WorktreeState, String> {
+    let raw = run(path, &["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "-z"])?;
+    let mut state = WorktreeState { upstream: None, ahead: None, behind: None, dirty: false };
+    for field in raw.split(|byte| *byte == 0).filter(|field| !field.is_empty()) {
+        if let Some(value) = field.strip_prefix(b"# branch.upstream ") {
+            state.upstream = Some(String::from_utf8_lossy(value).into_owned());
             continue;
-        };
-        let (mut ahead, mut behind) = (0usize, 0usize);
-        for part in inner.split(',') {
-            let part = part.trim();
-            if let Some(value) = part.strip_prefix("ahead ") {
-                ahead = value.parse().map_err(|_| "invalid Git ahead count")?;
-            }
-            if let Some(value) = part.strip_prefix("behind ") {
-                behind = value.parse().map_err(|_| "invalid Git behind count")?;
-            }
         }
-        track_map.insert(branch.to_owned(), (ahead, behind));
+        if let Some(value) = field.strip_prefix(b"# branch.ab ") {
+            let value = String::from_utf8_lossy(value);
+            let mut part_iter = value.split_whitespace();
+            state.ahead = part_iter.next().and_then(|value| value.trim_start_matches('+').parse().ok());
+            state.behind = part_iter.next().and_then(|value| value.trim_start_matches('-').parse().ok());
+            continue;
+        }
+        if !field.starts_with(b"# ") {
+            state.dirty = true;
+        }
     }
-    Ok(track_map)
+    Ok(state)
 }
 
 pub fn worktree(root: &Path, path: &Path) -> Result<WorktreeData, String> {
@@ -172,12 +189,15 @@ pub fn worktree(root: &Path, path: &Path) -> Result<WorktreeData, String> {
             .collect();
     }
     let files = run(&path, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?;
+    // The index still names tracked files removed from the working tree; the filesystem tree
+    // must not, or a CLI `rm` would leave stale rows behind every refresh.
+    let deleted_set: HashSet<&Path> = data.unstaged_list.iter().filter(|change| change.status == 'D').map(|change| change.path.as_path()).collect();
     let mut path_set = HashSet::new();
     data.file_list = files
         .split(|byte| *byte == 0)
         .filter(|field| !field.is_empty())
         .map(path_from_git_bytes)
-        .filter(|file| fs::relative(file).is_ok() && path_set.insert(file.clone()))
+        .filter(|file| fs::relative(file).is_ok() && !deleted_set.contains(file.as_path()) && path_set.insert(file.clone()))
         .collect();
     data.file_list.sort();
     apply_numstat(&mut data.unstaged_list, &run(&path, &["diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--numstat", "-z"])?);
@@ -195,6 +215,7 @@ fn parse_status(byte_list: &[u8], path: PathBuf) -> Result<WorktreeData, String>
         head: None,
         ahead: None,
         behind: None,
+        upstream: None,
         unstaged_list: Vec::new(),
         staged_list: Vec::new(),
         commit_list: Vec::new(),
@@ -214,6 +235,10 @@ fn parse_status(byte_list: &[u8], path: PathBuf) -> Result<WorktreeData, String>
             if value != b"(detached)" {
                 data.branch = Some(String::from_utf8_lossy(value).into_owned());
             }
+            continue;
+        }
+        if let Some(value) = field.strip_prefix(b"# branch.upstream ") {
+            data.upstream = Some(String::from_utf8_lossy(value).into_owned());
             continue;
         }
         if let Some(value) = field.strip_prefix(b"# branch.ab ") {

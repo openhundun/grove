@@ -3,6 +3,7 @@ mod scroll;
 mod stale;
 mod wide;
 
+use super::Blame;
 use super::CodeEditor;
 use super::GhostText;
 use super::InlayHint;
@@ -100,7 +101,28 @@ fn hidden_numbers_draw(cx: &mut TestAppContext) {
     let (editor, cx) = editor("a\nb", cx);
     editor.update(cx, |editor, cx| editor.set_line_numbers(LineNumbers::Hidden, cx));
     cx.run_until_parked();
-    assert_eq!(editor.read_with(cx, |editor, _| editor.gutter_columns()), 5);
+    // The breakpoint slot and the one-cell gap before the code; no number and no fold column.
+    assert_eq!(editor.read_with(cx, |editor, _| editor.gutter_columns()), 3);
+}
+
+#[gpui::test]
+fn blame_gutter_aligns_author_and_date_columns(cx: &mut TestAppContext) {
+    let (editor, cx) = editor("a\nb\nc", cx);
+    editor.update(cx, |editor, cx| {
+        editor.set_blame(
+            vec![
+                Some(Blame { author: "ubuntu".into(), date: Some("2026-11-30".into()) }),
+                Some(Blame { author: "openhundun-admin".into(), date: Some("2026-11-29".into()) }),
+                None,
+            ],
+            cx,
+        );
+        editor.set_read_only(true, cx);
+    });
+    cx.run_until_parked();
+    // The longest author, one space past the widest name, the ten-cell date, a gap, the number
+    // and a gap before the code; a read-only preview keeps no breakpoint slot and this text has no folds.
+    assert_eq!(editor.read_with(cx, |editor, _| editor.gutter_columns()), 16 + 1 + 10 + 1 + 2 + 1);
 }
 
 #[gpui::test]

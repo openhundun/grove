@@ -488,3 +488,50 @@ fn blame_parser_preserves_crlf_and_rejects_transformed_or_incomplete_mapping() {
     let shifted = record.replacen(" 9 1 1\n", " 9 2 1\n", 1);
     assert!(parse_blame(&mut shifted.as_bytes(), "first\r\n").unwrap_err().contains("line numbers"));
 }
+
+#[test]
+fn deleted_working_tree_paths_leave_the_file_list() {
+    let fixture = GitFixture::new();
+    fixture.write("keep.txt", "keep\n");
+    fixture.write("gone.txt", "gone\n");
+    std::fs::create_dir_all(fixture.path.join("script")).unwrap();
+    fixture.write("script/old.sh", "#!/bin/sh\n");
+    fixture.commit("root");
+    std::fs::remove_file(fixture.path.join("gone.txt")).unwrap();
+    std::fs::remove_dir_all(fixture.path.join("script")).unwrap();
+    let data = worktree(&fixture.path, &fixture.path).unwrap();
+    assert_eq!(data.file_list, [PathBuf::from("keep.txt")]);
+    assert!(data.unstaged_list.iter().any(|change| change.path == Path::new("gone.txt") && change.status == 'D'));
+}
+
+#[test]
+fn discover_reports_dirty_checkouts_and_untracked_content() {
+    let fixture = GitFixture::new();
+    fixture.write("tracked.txt", "tracked\n");
+    fixture.commit("root");
+    let clean = discover(&fixture.path).unwrap();
+    let worktree = &clean.repository_list[0].worktree_list[0];
+    assert!(!worktree.dirty);
+    assert_eq!(worktree.upstream, None);
+    assert_eq!(worktree.ahead, None);
+    fixture.write("untracked.txt", "untracked\n");
+    let dirty = discover(&fixture.path).unwrap();
+    assert!(dirty.repository_list[0].worktree_list[0].dirty);
+}
+
+#[test]
+fn discover_reads_the_upstream_and_its_distance() {
+    let fixture = GitFixture::new();
+    fixture.write("a.txt", "a\n");
+    fixture.commit("root");
+    fixture.git(&["init", "--quiet", "--bare", "remote.git"]);
+    fixture.git(&["remote", "add", "origin", "./remote.git"]);
+    fixture.git(&["push", "--quiet", "-u", "origin", "main"]);
+    fixture.write("a.txt", "a\nb\n");
+    fixture.commit("second");
+    let workspace = discover(&fixture.path).unwrap();
+    let worktree = &workspace.repository_list[0].worktree_list[0];
+    assert_eq!(worktree.upstream.as_deref(), Some("origin/main"));
+    assert_eq!((worktree.ahead, worktree.behind), (Some(1), Some(0)));
+    assert!(!worktree.dirty);
+}

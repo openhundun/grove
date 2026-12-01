@@ -14,6 +14,7 @@ use crate::workspace_state::Mode;
 use crate::workspace_state::WorkspaceState;
 use ely_core::forms::InputEvent;
 use ely_core::forms::TextInput;
+use ely_core::menus::MenuItem;
 use ely_core::primitives::FocusScope;
 use ely_editor::CodeEditor;
 use ely_editor::LineNumbers;
@@ -636,10 +637,11 @@ impl Grove {
             let _watcher = watch.watcher;
             let receiver = watch.receiver;
             loop {
-                if receiver.recv().await.is_err() {
-                    break;
-                }
+                let Ok(change) = receiver.recv().await else { break };
+                // The event that woke the loop is the first of the batch, not a discard: a single
+                // delete or save is the common case and must still reach the refresh.
                 let mut batch = fs_watch::Batch::default();
+                batch.push(change);
                 loop {
                     // One quiet window after the last event turns a save burst or one Git command into one refresh.
                     executor.timer(fs_watch::QUIET).await;
@@ -685,9 +687,16 @@ impl Grove {
             self.refresh(index, cx);
             return;
         }
-        if !batch.git && !batch.has_files() {
+        if batch.git {
+            // Branch, status and cleanliness badges come from discovery, so a commit, checkout or
+            // push anywhere in the workspace re-reads the whole repository tree.
+            self.refresh(index, cx);
             return;
         }
+        if !batch.has_files() {
+            return;
+        }
+        self.mark_watch_dirty(index, &batch.files, cx);
         let view = &mut self.workspace_list[index];
         if let Some(key) = view.file_key.clone()
             && key.0.as_ref().is_none_or(|revision| matches!(revision, Revision::Unstaged | Revision::Staged))
@@ -704,6 +713,29 @@ impl Grove {
             }
         }
         self.reload_worktree(index, cx);
+    }
+
+    /// Marks the checkout a working-tree write landed in dirty without running Git for every worktree.
+    fn mark_watch_dirty(&mut self, index: usize, path_list: &[PathBuf], cx: &mut Context<Self>) {
+        let Some(snapshot) = self.workspace_list[index].snapshot.as_mut() else { return };
+        let mut changed = false;
+        for absolute in path_list {
+            // Finder and editor metadata files do not make a checkout dirty; Git sees them as ignored.
+            if absolute.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
+                continue;
+            }
+            for repo in &mut snapshot.repository_list {
+                for worktree in &mut repo.worktree_list {
+                    if !worktree.dirty && absolute.starts_with(&worktree.path) {
+                        worktree.dirty = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     /// Re-reads the active worktree when the window regains focus. A healthy watcher keeps the
@@ -776,7 +808,32 @@ impl Grove {
                 if view.state.base >= data.base_ref_list.len() {
                     view.state.base = 0;
                 }
+                // The repository tree shows this checkout's badges; keep them in step with the read.
+                if let Some(snapshot) = view.snapshot.as_mut()
+                    && let Some(worktree) = snapshot
+                        .repository_list
+                        .iter_mut()
+                        .flat_map(|repo| repo.worktree_list.iter_mut())
+                        .find(|worktree| worktree.path == data.path)
+                {
+                    worktree.branch = data.branch.clone();
+                    worktree.head = data.head.clone();
+                    worktree.ahead = data.ahead;
+                    worktree.behind = data.behind;
+                    worktree.upstream = data.upstream.clone();
+                    worktree.dirty = !data.unstaged_list.is_empty() || !data.staged_list.is_empty();
+                }
                 view.files_tree = file::FileTree::from_paths(&data.path, data.file_list.iter().map(|path| path.as_path()));
+                if view.state.mode == Mode::Files {
+                    // A file removed outside Grove must not keep the tree or the preview on it.
+                    let selected = view.selected_fs_file.as_ref().and_then(|path| data.file_list.iter().position(|file| file == path));
+                    let selected = selected.unwrap_or_else(|| view.state.fs_file.min(data.file_list.len().saturating_sub(1)));
+                    view.state.fs_file = selected;
+                    view.selected_fs_file = data.file_list.get(selected).cloned();
+                    if view.selected_fs_file.is_none() {
+                        view.file_key = None;
+                    }
+                }
                 view.worktree_data = Some(data);
                 view.graph_list = grove_core::commit_graph::project(&view.worktree_data.as_ref().unwrap().commit_list);
                 self.load_history(index, cx);
@@ -790,9 +847,16 @@ impl Grove {
                 if view.history_data.as_ref().is_none_or(|history| history.message != data.message) {
                     view.message_editor = None;
                 }
-                let selected = view.selected_file.as_ref().and_then(|path| data.file_list.iter().position(|file| &file.path == path)).unwrap_or(0);
+                let selected = view
+                    .selected_file
+                    .as_ref()
+                    .and_then(|path| data.file_list.iter().position(|file| &file.path == path))
+                    .unwrap_or_else(|| view.state.file.file_index().unwrap_or(0).min(data.file_list.len().saturating_sub(1)));
                 if !matches!(view.state.file, FileSelection::Message) {
+                    // A change that vanished outside Grove (reverted or deleted) hands the selection
+                    // to its nearest surviving row instead of leaving a stale preview behind.
                     view.state.file = FileSelection::File(selected);
+                    view.selected_file = data.file_list.get(selected).map(|file| file.path.clone());
                 }
                 let Some(worktree) = view.selected_worktree.as_deref() else {
                     return;
@@ -1275,16 +1339,36 @@ fn tree_guide(guide_list: Vec<(f32, bool)>, stub_x: Option<f32>, content_left: f
     .into_any_element()
 }
 
-/// Attribution text per source line for the preview gutter; unchanged lines keep no label.
-fn blame_label_list(source: &str, blame: &[BlameLine]) -> Vec<Option<SharedString>> {
+/// One path menu entry that hands `text` to the clipboard.
+pub(super) fn copy_path_item(label: &'static str, text: String) -> MenuItem {
+    MenuItem::new(label).on_click(move |_, cx: &mut App| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+    })
+}
+
+/// The three path forms every navigation row copies: repository-relative, workspace-relative and absolute.
+pub(super) fn copy_path_menu(repository_root: &Path, workspace_root: &Path, absolute: &Path) -> Vec<MenuItem> {
+    let mut item_list = Vec::with_capacity(3);
+    if let Some(repository_relative) = crate::paths::repository_relative(repository_root, absolute) {
+        item_list.push(copy_path_item("Copy Repository Path", repository_relative));
+    }
+    if let Some(workspace_relative) = crate::paths::workspace_relative(workspace_root, absolute) {
+        item_list.push(copy_path_item("Copy Workspace Path", workspace_relative));
+    }
+    item_list.push(copy_path_item("Copy Absolute Path", absolute.to_string_lossy().into_owned()));
+    item_list
+}
+
+/// Attribution per source line for the preview gutter; unchanged lines keep no label.
+fn blame_label_list(source: &str, blame: &[BlameLine]) -> Vec<Option<ely_editor::Blame>> {
     let mut label_list = vec![None; source.split('\n').count()];
     for line in blame {
         let Some(slot) = label_list.get_mut(line.line.saturating_sub(1)) else { continue };
         if line.uncommitted {
-            *slot = Some("Uncommitted".into());
+            *slot = Some(ely_editor::Blame { author: "Uncommitted".into(), date: None });
             continue;
         }
-        *slot = Some(format!("{} {}", line.author, blame_date(line.time, line.timezone)).into());
+        *slot = Some(ely_editor::Blame { author: line.author.clone().into(), date: Some(blame_date(line.time, line.timezone).into()) });
     }
     label_list
 }

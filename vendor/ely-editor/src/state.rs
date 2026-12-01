@@ -2,6 +2,7 @@ use super::anchors;
 use super::buffer::Buffer;
 use super::cursor::Selection;
 use super::cursor::merged;
+use super::decor::Blame;
 use super::decor::CodeLens;
 use super::decor::Diagnostic;
 use super::decor::DiffHunk;
@@ -112,7 +113,7 @@ pub(crate) struct Marks {
     pub git: Vec<(usize, GitMark)>,
     pub breakpoints: BTreeSet<usize>,
     /// A line's attribution for a read-only preview gutter; empty hides the blame column.
-    pub blame: Vec<Option<SharedString>>,
+    pub blame: Vec<Option<Blame>>,
     pub chat: Option<usize>,
     /// The owner's offsets; an edit over one drops it.
     pub anchors: Vec<Option<usize>>,
@@ -550,8 +551,8 @@ impl CodeEditor {
         cx.notify();
     }
 
-    /// Attribution labels by line for a read-only preview gutter; the editor never edits blame.
-    pub fn set_blame(&mut self, blame: Vec<Option<SharedString>>, cx: &mut Context<Self>) {
+    /// Attribution by line for a read-only preview gutter; the editor never edits blame.
+    pub fn set_blame(&mut self, blame: Vec<Option<Blame>>, cx: &mut Context<Self>) {
         self.marks.blame = blame;
         cx.notify();
     }

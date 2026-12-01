@@ -850,17 +850,23 @@ impl RenderOnce for DiffViewer {
                 gap + number_width + gap + number_width + gap + sign_width + gap
             };
             let find = self.find.clone();
+            let code_family = family.clone();
             let list = uniform_list((id.clone(), "rows"), rows.len(), move |range, window, cx| {
                 let colors = cx.theme().colors.clone();
                 let viewport_width = list_viewport.get().size.width;
                 let offset = list_scroll.0.borrow().base_handle.offset().x;
                 let extent = content_width(viewport_width, code_width, header_width, fixed);
                 let number = |value: Option<usize>| {
+                    // List items are laid out while the list's own text style is active, so the
+                    // gutter names the code font or line numbers fall back to UI text.
                     div()
                         .flex_none()
                         .w(number_width)
                         .text_right()
                         .text_color(colors.fg_subtle)
+                        .font_family(code_family.clone())
+                        .text_size(font_size)
+                        .font_weight(font_weight)
                         .children(value.map(|value| value.to_string()))
                 };
                 // Changed lines toggle when the owner picks lines.
@@ -1050,6 +1056,11 @@ impl RenderOnce for DiffViewer {
                             .w_full()
                             .min_w(extent)
                             .h(row_height)
+                            // Rows are built while the list's own style is active, so the code font
+                            // is named here or plain text such as line numbers falls back to UI text.
+                            .font_family(code_family.clone())
+                            .text_size(font_size)
+                            .font_weight(font_weight)
                             .when(picked, |row| row.bg(rgba(0x3772bb4d)))
                             .on_mouse_down(MouseButton::Left, move |event: &gpui::MouseDownEvent, window, cx| {
                                 if event.click_count != 1 {

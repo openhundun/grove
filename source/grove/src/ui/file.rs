@@ -217,12 +217,6 @@ impl<'a> Iterator for FileTreeRows<'a> {
     }
 }
 
-fn copy_path_item(label: &'static str, text: String) -> MenuItem {
-    MenuItem::new(label).on_click(move |_, cx: &mut App| {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-    })
-}
-
 impl Grove {
     pub(super) fn files(&self, cx: &mut Context<Self>) -> AnyElement {
         let workspace = self.active;
@@ -349,17 +343,13 @@ impl Grove {
                 FileTreeNodeKind::Directory { .. } => {
                     let collapsed = node.is_collapsed(&file_tree.scope, panel);
                     let absolute_path = file_tree.scope.join(&node.path);
-                    let absolute = absolute_path.to_string_lossy().into_owned();
-                    let relative = node.path.to_string_lossy().into_owned();
-                    let workspace_relative = crate::paths::workspace_relative(&self.view().root, &absolute_path).filter(|workspace| workspace != &relative);
                     let expand_owner = cx.weak_entity();
                     let collapse_owner = cx.weak_entity();
-                    let mut dir_menu = Menu::new().item(copy_path_item("Copy Directory Path", relative));
-                    if let Some(workspace_relative) = workspace_relative {
-                        dir_menu = dir_menu.item(copy_path_item("Copy Workspace Path", workspace_relative));
+                    let mut dir_menu = Menu::new();
+                    for item in copy_path_menu(&file_tree.scope, &self.view().root, &absolute_path) {
+                        dir_menu = dir_menu.item(item);
                     }
                     let dir_menu = dir_menu
-                        .item(copy_path_item("Copy Absolute Path", absolute))
                         .separator()
                         .item(MenuItem::new("Expand Subtree").on_click(move |_, cx| {
                             let _ = expand_owner.update(cx, |this, cx| this.set_file_subtree_collapsed(workspace, is_files, node_index, false, cx));
@@ -456,15 +446,11 @@ impl Grove {
                         content = content.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(0x8a4b00)).child(change.status.to_string()));
                     }
                     let absolute_path = file_tree.scope.join(&node.path);
-                    let absolute = absolute_path.to_string_lossy().into_owned();
-                    let relative = node.path.to_string_lossy().into_owned();
-                    let workspace_relative = crate::paths::workspace_relative(&self.view().root, &absolute_path).filter(|workspace| workspace != &relative);
-                    let mut file_menu = Menu::new().item(copy_path_item("Copy File Path", relative));
-                    if let Some(workspace_relative) = workspace_relative {
-                        file_menu = file_menu.item(copy_path_item("Copy Workspace Path", workspace_relative));
+                    let mut file_menu = Menu::new();
+                    for item in copy_path_menu(&file_tree.scope, &self.view().root, &absolute_path) {
+                        file_menu = file_menu.item(item);
                     }
                     let file_menu = file_menu
-                        .item(copy_path_item("Copy Absolute Path", absolute))
                         .separator()
                         .item(MenuItem::new("Open in Preview").on_click({
                             let owner = cx.weak_entity();

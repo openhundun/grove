@@ -1,3 +1,4 @@
+use super::decor::Blame;
 use super::decor::GitMark;
 use super::state::CodeEditor;
 use super::state::LineNumbers;
@@ -13,6 +14,7 @@ use gpui::InteractiveElement;
 use gpui::IntoElement;
 use gpui::MouseButton;
 use gpui::ParentElement;
+use gpui::Pixels;
 use gpui::SharedString;
 use gpui::Styled;
 use gpui::Transformation;
@@ -31,37 +33,58 @@ pub(crate) enum Cell {
     Blank,
 }
 
-/// Minimum attribution width, enough for `yyyy-MM-dd` plus a short name.
-const BLAME_MIN_COLUMNS: usize = 16;
+/// Widest author name the attribution column keeps, in character cells.
+const BLAME_MAX_AUTHOR: usize = 24;
 
 impl CodeEditor {
-    /// Columns the gutter spans: attribution, a breakpoint slot, the number, a fold chevron and the git bar.
+    /// Columns the gutter spans: attribution, one space, the numbers and the fold control.
     pub(crate) fn gutter_columns(&self) -> usize {
-        if self.blame_columns() > 0 {
-            // Attribution, one space, the number, one space and the fold control. The editor adds
-            // the final one-space gap between gutter and code, so no slack may remain inside here.
-            return self.blame_columns() + 1 + self.digits() + 1 + 1;
+        let digits = self.digits();
+        let chevron = usize::from(!self.frame.folds.is_empty());
+        let blame = self.blame_columns();
+        if blame > 0 {
+            // Attribution, one space, the number, one space and the fold control.
+            return blame + 1 + digits + 1 + chevron;
         }
+        let breakpoint = if self.options.read_only { 0 } else { 2 };
+        let chevron = chevron * 2;
         let numbers = match self.options.numbers {
-            LineNumbers::Hidden => 5,
-            _ => self.digits() + 6,
+            LineNumbers::Hidden => 0,
+            _ => digits,
         };
-        numbers + self.blame_columns()
+        breakpoint + numbers + chevron + 1
     }
 
-    /// Columns attribution takes; none unless the owner set blame labels. The width follows the
-    /// longest actual label so dates and names are never clipped, and every cell ends on the same
-    /// right edge so the following one-space gap stays visually equal on every row.
+    /// Columns attribution takes: the longest author, one space and the date; none without blame.
     fn blame_columns(&self) -> usize {
-        if self.marks.blame.is_empty() {
+        let author = self.blame_author_columns();
+        if author == 0 {
             return 0;
         }
-        self.marks.blame.iter().flatten().map(|label| label.chars().count()).max().unwrap_or(0).max(BLAME_MIN_COLUMNS).min(48)
+        let date = self.blame_date_columns();
+        author + usize::from(date > 0) + date
+    }
+
+    /// Cells the author column holds: the longest actual name, so names are never clipped short.
+    fn blame_author_columns(&self) -> usize {
+        self.marks.blame.iter().flatten().map(|blame| display_width(&blame.author)).max().unwrap_or(0).min(BLAME_MAX_AUTHOR)
+    }
+
+    /// Cells the date column holds; zero when no line carries a date.
+    fn blame_date_columns(&self) -> usize {
+        self.marks
+            .blame
+            .iter()
+            .flatten()
+            .filter_map(|blame| blame.date.as_ref())
+            .map(|date| display_width(date))
+            .max()
+            .unwrap_or(0)
     }
 
     /// One line's attribution, when the owner provided it.
-    fn blame_label(&self, line: usize) -> Option<SharedString> {
-        self.marks.blame.get(line).cloned().flatten()
+    fn blame_label(&self, line: usize) -> Option<&Blame> {
+        self.marks.blame.get(line).and_then(Option::as_ref)
     }
 
     /// Columns the numbers take: none when hidden.
@@ -116,7 +139,10 @@ impl CodeEditor {
         let colors = theme.colors.clone();
         let advance = self.frame.advance;
         let digits = self.digits();
+        let code_font = self.code_font(cx);
         let frame = || div().flex_none().h_full().flex().items_center().justify_center();
+        // List items are laid out while the list's own text style is active, so every cell names
+        // the code font instead of inheriting whatever the list was measured with.
         let base = div()
             .id(("gutter", row))
             .flex_none()
@@ -125,6 +151,9 @@ impl CodeEditor {
             .flex()
             .items_center()
             .bg(colors.sunken)
+            .font_family(code_font.family)
+            .font_weight(code_font.weight)
+            .text_size(self.metrics.size)
             .text_color(colors.fg_subtle);
         let line = match cell {
             Cell::Line(line) => line,
@@ -139,26 +168,12 @@ impl CodeEditor {
         };
         let current = self.buffer.line_of(self.primary().head) == line;
         let breakpoint = self.marks.breakpoints.contains(&line);
-        let blame = self.blame_columns().gt(&0).then(|| {
-            div()
-                .flex_none()
-                .h_full()
-                .w(advance * self.blame_columns() as f32)
-                .pl(advance)
-                .pr(advance)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_color(colors.fg_subtle)
-                .children(self.blame_label(line))
-        });
-        let slot = match (breakpoint, self.worst(line)) {
-            (true, _) => div().size(advance * 1.1).rounded_full().bg(colors.danger).into_any_element(),
-            (false, Some(severity)) => Icon::new(severity.icon()).size(IconSize::Xs).color(severity.color(&colors)).into_any_element(),
-            (false, None) => div().into_any_element(),
-        };
         let opens = self.frame.folds.iter().any(|(header, _)| *header == line);
         let folded = self.folded.contains(&line);
-        // In the blame layout the fold control owns exactly one digit, so its glyph must fit there.
+        let entity = cx.entity();
+        let toggle = entity.clone();
+        let git = self.git_color(line, cx);
+        let number = self.number(line);
         let chevron_size = if self.blame_columns() > 0 { advance } else { px(10.) };
         let chevron = opens.then(|| {
             svg()
@@ -169,44 +184,76 @@ impl CodeEditor {
                 .when(!folded, |chevron| chevron.with_transformation(Transformation::rotate(radians(FRAC_PI_2))))
                 .into_any_element()
         });
-        let entity = cx.entity();
-        let toggle = entity.clone();
-        let git = self.git_color(line, cx);
-        let number = self.number(line);
-        if self.blame_columns() > 0 {
-            let blame_width = advance * self.blame_columns() as f32;
-            let blame = blame.map(|blame| blame.w(blame_width).pl_0().pr_0().text_right());
-            let chevron_slot = frame()
-                .id(("chevron", line))
-                .w(advance)
-                .justify_center()
-                .when(opens, |slot| {
-                    let toggle = entity.clone();
-                    slot.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        window.prevent_default();
-                        toggle.update(cx, |editor, cx| editor.toggle_fold(line, cx));
-                    })
+        let fold_slot = |width: Pixels| {
+            let slot = frame().id(("chevron", line)).w(width).justify_center();
+            let slot = slot.children(chevron);
+            if opens {
+                slot.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    window.prevent_default();
+                    toggle.update(cx, |editor, cx| editor.toggle_fold(line, cx));
                 })
-                .children(chevron);
+            } else {
+                slot
+            }
+        };
+        if self.blame_columns() > 0 {
+            let author_columns = self.blame_author_columns();
+            let date_columns = self.blame_date_columns();
+            let blame_width = advance * (author_columns + date_columns + usize::from(date_columns > 0)) as f32;
+            let label = self.blame_label(line);
+            let author = div()
+                .flex_none()
+                .w(advance * author_columns as f32)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_color(colors.fg_subtle)
+                .children(label.map(|blame| fit_cells(&blame.author, author_columns)));
+            let date = date_columns.gt(&0).then(|| {
+                div()
+                    .flex_none()
+                    .h_full()
+                    .w(advance * date_columns as f32)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(colors.fg_subtle)
+                    .children(label.and_then(|blame| blame.date.as_ref()).map(|date| fit_cells(date, date_columns)))
+            });
             return base
-                .children(blame)
+                .child(
+                    div()
+                        .flex_none()
+                        .h_full()
+                        .w(blame_width)
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .child(author)
+                        .child(div().flex_none().w(advance))
+                        .children(date),
+                )
                 .child(div().flex_none().w(advance))
                 .child(
                     div()
                         .flex_none()
-                        .w(advance * self.digits() as f32)
+                        .w(advance * digits as f32)
                         .text_right()
                         .whitespace_nowrap()
                         .when(current, |number| number.text_color(colors.fg))
                         .child(number),
                 )
                 .child(div().flex_none().w(advance))
-                .child(chevron_slot)
+                .children((!self.frame.folds.is_empty()).then(|| fold_slot(advance)))
                 .child(div().flex_none().w_0p5().h_full().when_some(git, |bar, color| bar.bg(color)))
                 .into_any_element();
         }
-        base.children(blame)
-            .child(
+        let slot = match (breakpoint, self.worst(line)) {
+            (true, _) => div().size(advance * 1.1).rounded_full().bg(colors.danger).into_any_element(),
+            (false, Some(severity)) => Icon::new(severity.icon()).size(IconSize::Xs).color(severity.color(&colors)).into_any_element(),
+            (false, None) => div().into_any_element(),
+        };
+        let mut gutter = base;
+        if !self.options.read_only {
+            gutter = gutter.child(
                 frame()
                     .id(("breakpoint", line))
                     .w(advance * 2.0)
@@ -216,31 +263,81 @@ impl CodeEditor {
                         entity.update(cx, |editor, cx| editor.toggle_breakpoint(line, cx));
                     })
                     .child(slot),
-            )
-            .when(digits > 0, |gutter| {
-                gutter.child(
-                    div()
-                        .w(advance * digits as f32)
-                        .text_right()
-                        // Snapped to device pixels, the box can run short.
-                        .whitespace_nowrap()
-                        .when(current, |number| number.text_color(colors.fg))
-                        .child(number),
-                )
-            })
-            .child(
-                frame()
-                    .id(("chevron", line))
-                    .w(advance * 2.0)
-                    .when(opens, |slot| {
-                        slot.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            window.prevent_default();
-                            toggle.update(cx, |editor, cx| editor.toggle_fold(line, cx));
-                        })
-                    })
-                    .children(chevron),
-            )
+            );
+        }
+        if digits > 0 {
+            gutter = gutter.child(
+                div()
+                    .w(advance * digits as f32)
+                    .text_right()
+                    // Snapped to device pixels, the box can run short.
+                    .whitespace_nowrap()
+                    .when(current, |number| number.text_color(colors.fg))
+                    .child(number),
+            );
+        }
+        gutter
+            .children((!self.frame.folds.is_empty()).then(|| fold_slot(advance * 2.0)))
             .child(div().flex_none().w_0p5().h_full().when_some(git, |bar, color| bar.bg(color)))
             .into_any_element()
+    }
+}
+
+/// Cells a character occupies in the code font: East Asian wide characters take two.
+fn char_cells(character: char) -> usize {
+    let code = character as u32;
+    let wide = matches!(
+        code,
+        0x1100..=0x115f
+            | 0x2e80..=0xa4cf
+            | 0xac00..=0xd7a3
+            | 0xf900..=0xfaff
+            | 0xfe10..=0xfe19
+            | 0xfe30..=0xfe6f
+            | 0xff00..=0xff60
+            | 0xffe0..=0xffe6
+            | 0x1f300..=0x1faff
+            | 0x20000..=0x3fffd
+    );
+    if wide { 2 } else { 1 }
+}
+
+/// Cells a string occupies in the code font.
+fn display_width(text: &str) -> usize {
+    text.chars().map(char_cells).sum()
+}
+
+/// `text` cut to at most `cells` cells, its tail replaced by an ellipsis when it does not fit.
+fn fit_cells(text: &str, cells: usize) -> SharedString {
+    if display_width(text) <= cells {
+        return text.into();
+    }
+    let mut fitted = String::new();
+    let mut used = 0;
+    for character in text.chars() {
+        let width = char_cells(character);
+        if used + width + 1 > cells {
+            break;
+        }
+        fitted.push(character);
+        used += width;
+    }
+    fitted.push('…');
+    fitted.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_characters_take_two_cells_and_names_cut_before_the_ellipsis() {
+        assert_eq!(display_width("openhundun-admin"), 16);
+        assert_eq!(display_width("开源混沌"), 8);
+        assert_eq!(display_width("混沌 admin"), 10);
+        assert_eq!(fit_cells("openhundun-admin", 16), "openhundun-admin");
+        assert_eq!(fit_cells("openhundun-admin", 12), "openhundun-…");
+        assert_eq!(fit_cells("开源混沌", 8), "开源混沌");
+        assert_eq!(fit_cells("开源混沌", 5), "开源…");
     }
 }

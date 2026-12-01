@@ -9,15 +9,39 @@ use std::path::Path;
 /// Upstream distance colors: additions ahead read as progress, commits behind as a pull.
 const AHEAD_COLOR: u32 = 0x1a7f37;
 const BEHIND_COLOR: u32 = 0xb42318;
-
-fn copy_path_item(label: &'static str, text: String) -> MenuItem {
-    MenuItem::new(label).on_click(move |_, cx: &mut App| {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-    })
-}
+/// Uncommitted working-tree content: a warning, not an error.
+const DIRTY_COLOR: u32 = 0xb45309;
 
 fn worktree_track(worktree: &WorktreeSnapshot) -> (Option<usize>, Option<usize>) {
     (worktree.ahead.filter(|ahead| *ahead > 0), worktree.behind.filter(|behind| *behind > 0))
+}
+
+/// Whether the checkout has a branch with no upstream, so "unpushed" cannot be counted.
+fn worktree_unpushed_unknown(worktree: &WorktreeSnapshot) -> bool {
+    worktree.branch.is_some() && worktree.upstream.is_none()
+}
+
+/// One compact state badge on a repository or checkout row.
+fn state_badge(color: u32, text: impl Into<SharedString>) -> Div {
+    div().flex_shrink_0().whitespace_nowrap().text_color(rgb(color)).child(text.into())
+}
+
+/// The state words a row announces to assistive technology.
+fn worktree_state_label(worktree: &WorktreeSnapshot) -> String {
+    let mut part_list = Vec::new();
+    if worktree.dirty {
+        part_list.push("uncommitted changes".to_owned());
+    }
+    if let Some(ahead) = worktree.ahead.filter(|ahead| *ahead > 0) {
+        part_list.push(format!("{ahead} commits ahead"));
+    }
+    if let Some(behind) = worktree.behind.filter(|behind| *behind > 0) {
+        part_list.push(format!("{behind} commits behind"));
+    }
+    if worktree_unpushed_unknown(worktree) {
+        part_list.push("no upstream branch".to_owned());
+    }
+    if part_list.is_empty() { "clean".to_owned() } else { part_list.join(", ") }
 }
 
 impl Grove {
@@ -81,15 +105,16 @@ impl Grove {
                     .enumerate()
                     .filter(|(_, worktree)| repo_matches || panel.matches_query(worktree.path.to_string_lossy().as_ref()) || panel.matches_query(&worktree.label()))
                     .collect();
+                let dirty_count = repo.worktree_list.iter().filter(|worktree| worktree.dirty).count();
+                let ahead_sum: usize = repo.worktree_list.iter().filter_map(|worktree| worktree.ahead).sum();
+                let unknown_count = repo.worktree_list.iter().filter(|worktree| worktree_unpushed_unknown(worktree)).count();
                 if tree {
                     let collapsed = panel.is_collapsed(Path::new(""), &repo.common_dir);
-                    let repo_path = repo.path.to_string_lossy().into_owned();
-                    let workspace_relative = crate::paths::workspace_relative(&workspace_root, &repo.path);
                     let expand_menu = owner.clone();
                     let collapse_menu = owner.clone();
-                    let mut repo_menu = Menu::new().item(copy_path_item("Copy Repository Path", repo_path));
-                    if let Some(workspace_relative) = workspace_relative {
-                        repo_menu = repo_menu.item(copy_path_item("Copy Workspace Path", workspace_relative));
+                    let mut repo_menu = Menu::new();
+                    for item in copy_path_menu(&repo.path, &workspace_root, &repo.path) {
+                        repo_menu = repo_menu.item(item);
                     }
                     let repo_menu = repo_menu
                         .separator()
@@ -118,7 +143,12 @@ impl Grove {
                             .child(
                                 div().w_full().flex_shrink_0().child(
                                     ListItem::new(("repo", repo_index))
-                                        .accessibility_label(format!("{} · {}", repo.path.display(), repo.common_dir.display()))
+                                        .accessibility_label(format!(
+                                            "{} · {} · {} dirty worktrees · {ahead_sum} unpushed commits",
+                                            repo.path.display(),
+                                            repo.common_dir.display(),
+                                            dirty_count
+                                        ))
                                         .role(Role::TreeItem)
                                         .aria_level(1)
                                         .aria_expanded(!collapsed)
@@ -146,6 +176,9 @@ impl Grove {
                                                 .refine_style(&typography.style())
                                                 .child(div().flex_shrink_0().child(icon::folder(!collapsed, 12.)))
                                                 .child(div().flex_shrink_0().whitespace_nowrap().child(repo.name.clone()))
+                                                .when(dirty_count > 0, |this| this.child(state_badge(DIRTY_COLOR, format!("●{dirty_count}"))))
+                                                .when(ahead_sum > 0, |this| this.child(state_badge(AHEAD_COLOR, format!("↑{ahead_sum}"))))
+                                                .when(unknown_count > 0, |this| this.child(state_badge(META, "↑?")))
                                                 .when(repo.workspace_root, |this| {
                                                     this.child(
                                                         div()
@@ -184,14 +217,12 @@ impl Grove {
                     let selected = self.state().repo == repo_index && self.state().worktree == worktree_index;
                     let guide_list = vec![(2. + 8. + 6., position + 1 < visible_worktree_list.len())];
                     let (ahead, behind) = worktree_track(worktree);
-                    let worktree_path = worktree.path.to_string_lossy().into_owned();
-                    let workspace_relative = crate::paths::workspace_relative(&workspace_root, &worktree.path);
                     let branch = label.clone();
                     let files_menu = owner.clone();
                     let open_index = repo_index * 100000 + worktree_index;
-                    let mut menu = Menu::new().item(copy_path_item("Copy Worktree Path", worktree_path));
-                    if let Some(workspace_relative) = workspace_relative {
-                        menu = menu.item(copy_path_item("Copy Workspace Path", workspace_relative));
+                    let mut menu = Menu::new();
+                    for item in copy_path_menu(&worktree.path, &workspace_root, &worktree.path) {
+                        menu = menu.item(item);
                     }
                     let menu = menu
                         .item(copy_path_item("Copy Branch Name", branch))
@@ -223,7 +254,7 @@ impl Grove {
                             .child(
                                 div().w_full().flex_shrink_0().child(
                                     ListItem::new(("worktree", open_index))
-                                        .accessibility_label(format!("{} · {label} · {}", repo.name, worktree.path.display()))
+                                        .accessibility_label(format!("{} · {label} · {} · {}", repo.name, worktree.path.display(), worktree_state_label(worktree)))
                                         .role(if tree { Role::TreeItem } else { Role::ListBoxOption })
                                         .aria_level(if tree { 2 } else { 1 })
                                         .aria_selected(selected)
@@ -279,12 +310,10 @@ impl Grove {
                                                         .child(div().flex_shrink_0().whitespace_nowrap().child(label)),
                                                 )
                                                 .when(worktree.locked, |this| this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(META)).child("locked")))
-                                                .when_some(ahead, |this, ahead| {
-                                                    this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(AHEAD_COLOR)).child(format!("↑{ahead}")))
-                                                })
-                                                .when_some(behind, |this, behind| {
-                                                    this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(BEHIND_COLOR)).child(format!("↓{behind}")))
-                                                }),
+                                                .when(worktree.dirty, |this| this.child(state_badge(DIRTY_COLOR, "●")))
+                                                .when_some(ahead, |this, ahead| this.child(state_badge(AHEAD_COLOR, format!("↑{ahead}"))))
+                                                .when_some(behind, |this, behind| this.child(state_badge(BEHIND_COLOR, format!("↓{behind}"))))
+                                                .when(worktree_unpushed_unknown(worktree), |this| this.child(state_badge(META, "↑?"))),
                                         )
                                         .on_click(cx.listener(move |this, _, _, cx| this.select_worktree(repo_index, worktree_index, cx)))
                                         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
