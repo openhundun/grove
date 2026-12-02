@@ -128,6 +128,8 @@ struct WorkspaceView {
     worktree_data: Option<WorktreeData>,
     graph_list: Vec<grove_core::commit_graph::GraphRow>,
     history_data: Option<HistoryData>,
+    /// The last read comparison range, kept while its commits are browsed so the list survives.
+    compare_range: Option<CompareRange>,
     files_tree: file::FileTree,
     changes_tree: file::FileTree,
     file_map: HashMap<FileKey, FileView>,
@@ -169,6 +171,7 @@ impl WorkspaceView {
             worktree_data: None,
             graph_list: Vec::new(),
             history_data: None,
+            compare_range: None,
             files_tree: file::FileTree::default(),
             changes_tree: file::FileTree::default(),
             file_map: HashMap::new(),
@@ -204,7 +207,7 @@ impl WorkspaceView {
             HistorySelection::Unstaged => Some(Revision::Unstaged),
             HistorySelection::Staged => Some(Revision::Staged),
             HistorySelection::Commit(index) => Some(Revision::Commit(self.worktree_data.as_ref()?.commit_list.get(index)?.oid.clone())),
-            HistorySelection::Comparison => Some(Revision::Comparison(self.worktree_data.as_ref()?.base_ref_list.get(self.state.base)?.clone())),
+            HistorySelection::Comparison => Some(Revision::Comparison(self.state.base_ref.clone()?)),
         }
     }
 }
@@ -797,6 +800,24 @@ impl Grove {
                 if view.selected_worktree.as_ref() != Some(&data.path) {
                     return;
                 }
+                // A target removed outside Grove (branch deleted, remote pruned) falls back to
+                // the local view instead of holding a stale comparison.
+                let target_exists = view.state.base_ref.as_ref().is_none_or(|reference| data.base_ref_list.iter().any(|base| &base.reference == reference));
+                if !target_exists {
+                    view.state.base_ref = None;
+                    view.compare_range = None;
+                }
+                // The target repository starts at `origin`; a user choice that this read no longer
+                // publishes (remote removed) falls back to that default.
+                if !view.state.target_remote_chosen {
+                    view.state.target_remote = data.default_compare_repository();
+                    view.state.target_remote_chosen = true;
+                } else if !data.has_compare_repository(&view.state.target_remote) {
+                    view.state.target_remote = data.default_compare_repository();
+                }
+                if view.state.base_ref.is_none() && matches!(view.state.history, HistorySelection::Comparison) {
+                    view.state.history = HistorySelection::Unstaged;
+                }
                 if let Some(oid) = &view.selected_commit {
                     if let Some(commit) = data.commit_list.iter().position(|commit| &commit.oid == oid) {
                         view.state.history = HistorySelection::Commit(commit);
@@ -804,9 +825,6 @@ impl Grove {
                         view.state.select_history(HistorySelection::Unstaged);
                         view.selected_commit = None;
                     }
-                }
-                if view.state.base >= data.base_ref_list.len() {
-                    view.state.base = 0;
                 }
                 // The repository tree shows this checkout's badges; keep them in step with the read.
                 if let Some(snapshot) = view.snapshot.as_mut()
@@ -846,6 +864,9 @@ impl Grove {
                 // A status/tree refresh must not remount an unchanged message editor.
                 if view.history_data.as_ref().is_none_or(|history| history.message != data.message) {
                     view.message_editor = None;
+                }
+                if let Some(compare) = data.compare.clone() {
+                    view.compare_range = Some(compare);
                 }
                 let selected = view
                     .selected_file
@@ -979,10 +1000,14 @@ impl Grove {
         view.state.select_history(HistorySelection::Unstaged);
         view.state.set_mode(mode);
         view.terminal_focus = view.state.terminal_visible();
-        view.state.compare = false;
+        // Another checkout gets its own pull-request default; a stale group name never carries over.
+        view.state.base_ref = None;
+        view.state.target_remote = None;
+        view.state.target_remote_chosen = false;
         view.state.fs_file = 0;
         view.worktree_data = None;
         view.history_data = None;
+        view.compare_range = None;
         view.files_tree = file::FileTree::default();
         view.changes_tree = file::FileTree::default();
         view.file_key = None;
@@ -1251,17 +1276,6 @@ impl Grove {
             }))
             .into_any_element()
     }
-    fn segment(&self, id: &'static str, label: impl Into<SharedString>, selected: bool) -> Button {
-        Button::new(id)
-            .child(div().refine_style(&self.settings.secondary_ui_style()).child(label.into()))
-            .ghost()
-            .xsmall()
-            .selected(selected)
-            .h(px(CHROME))
-            .px(px(6.))
-            .refine_style(&self.settings.secondary_ui_style())
-            .flex_shrink_0()
-    }
     fn notice(&self, message: impl Into<SharedString>) -> AnyElement {
         div()
             .p(px(16.))
@@ -1406,7 +1420,7 @@ impl Render for Grove {
             let row = if dock_visible { (height * self.state().row_ratio).clamp(90., height - 90.) } else { height };
             let bounds = self.body_bounds.clone();
             let lower = dock_visible.then(|| match self.state().dock_mode {
-                DockMode::History => (self.repositories(cx).into_any_element(), self.commits(cx).into_any_element()),
+                DockMode::History => (self.repositories(cx).into_any_element(), self.commits(window, cx).into_any_element()),
                 DockMode::Terminal => (self.sessions(cx), self.terminal_detail(cx)),
             });
             let (lower_left, lower_right) = lower.unzip();

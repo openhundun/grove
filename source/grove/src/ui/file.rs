@@ -231,10 +231,12 @@ impl Grove {
             self.settings.changes_panel.indent_size
         };
         let row_height = typography.row_height().max(18.);
+        // With no row selected a comparison shows the whole pull request's file list.
+        let all_changes = !is_files && self.state().base_ref.is_some() && matches!(self.state().history, HistorySelection::Comparison);
         let title = if is_files {
             "Files"
-        } else if self.state().compare {
-            "PR changes"
+        } else if all_changes {
+            "All changes"
         } else {
             "Changes"
         };

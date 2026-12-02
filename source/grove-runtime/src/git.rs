@@ -181,12 +181,8 @@ pub fn worktree(root: &Path, path: &Path) -> Result<WorktreeData, String> {
     let raw = run(&path, &["status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"])?;
     let mut data = parse_status(&raw, path.clone())?;
     if data.head.is_some() {
-        data.commit_list = commits(&path)?;
-        data.base_ref_list = line(&path, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"])?
-            .lines()
-            .filter(|reference| !reference.ends_with("/HEAD"))
-            .map(str::to_owned)
-            .collect();
+        data.commit_list = commits(&path, "HEAD")?;
+        data.base_ref_list = comparison_base_list(&path, data.branch.as_deref())?;
     }
     let files = run(&path, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?;
     // The index still names tracked files removed from the working tree; the filesystem tree
@@ -201,11 +197,111 @@ pub fn worktree(root: &Path, path: &Path) -> Result<WorktreeData, String> {
         .collect();
     data.file_list.sort();
     apply_numstat(&mut data.unstaged_list, &run(&path, &["diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--numstat", "-z"])?);
+    // Untracked files have no numstat record; their line counts keep the row's totals honest.
+    for change in data.unstaged_list.iter_mut().filter(|change| change.status == '?') {
+        (change.additions, change.deletions) = untracked_numstat(root, &path, &change.path);
+    }
     apply_numstat(
         &mut data.staged_list,
         &run(&path, &["diff", "--cached", "--no-ext-diff", "--no-textconv", "--find-renames", "--numstat", "-z"])?,
     );
     Ok(data)
+}
+
+/// The comparison targets this checkout offers, grouped the way a pull request names repositories.
+///
+/// The first entry is the pull-request baseline. Local branches precede remote ones so the menu
+/// can group by repository: `remote: None` is this repository, `Some(remote)` a remote's copy.
+fn comparison_base_list(path: &Path, branch: Option<&str>) -> Result<Vec<CompareBase>, String> {
+    let remote_list: Vec<String> = line(path, &["remote"])?.lines().map(str::to_owned).collect();
+    let reference_list: Vec<String> = line(path, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"])?
+        .lines()
+        .filter(|reference| !reference.is_empty() && !reference.ends_with("/HEAD"))
+        .map(str::to_owned)
+        .collect();
+    let mut base_list: Vec<CompareBase> = reference_list
+        .iter()
+        .filter(|reference| Some(reference.as_str()) != branch)
+        .map(|reference| CompareBase { reference: reference.clone(), remote: remote_of(reference, &remote_list) })
+        .collect();
+    // A stable sort keeps refname order inside each repository group.
+    base_list.sort_by(|left, right| left.remote.is_some().cmp(&right.remote.is_some()).then_with(|| left.remote.cmp(&right.remote)));
+    if let Some(baseline) = baseline_ref(path, branch, &reference_list, &remote_list)?
+        && let Some(index) = base_list.iter().position(|base| base.reference == baseline)
+    {
+        let baseline = base_list.remove(index);
+        base_list.insert(0, baseline);
+    }
+    Ok(base_list)
+}
+
+/// The remote that publishes a ref, when any; local branches carry none.
+fn remote_of(reference: &str, remote_list: &[String]) -> Option<String> {
+    remote_list.iter().find(|remote| reference.starts_with(&format!("{remote}/"))).cloned()
+}
+
+/// The branch a pull request from this checkout targets: the remote's default branch when the
+/// local copy is stale, else the local default branch, else the branch this one was cut from.
+fn baseline_ref(path: &Path, branch: Option<&str>, reference_list: &[String], remote_list: &[String]) -> Result<Option<String>, String> {
+    let mut candidate_list = Vec::new();
+    if let Some((_, name)) = remote_default_branch(path)? {
+        candidate_list.push(name);
+    }
+    if let Some(branch) = branch
+        && let Ok(merge) = line(path, &["config", "--get", &format!("branch.{branch}.merge")])
+        && let Some(name) = merge.strip_prefix("refs/heads/")
+    {
+        candidate_list.push(name.to_owned());
+    }
+    candidate_list.extend(["main".to_owned(), "master".to_owned()]);
+    for name in candidate_list {
+        if let Some(baseline) = baseline_candidate(path, reference_list, remote_list, &name, branch)? {
+            return Ok(Some(baseline));
+        }
+    }
+    Ok(None)
+}
+
+/// One candidate baseline name resolved to an existing ref. A local branch with no commits of
+/// its own that the remote copy lacks is stale, so the request's remote tip is used instead.
+fn baseline_candidate(path: &Path, reference_list: &[String], remote_list: &[String], name: &str, branch: Option<&str>) -> Result<Option<String>, String> {
+    let is_remote = |reference: &String| remote_list.iter().any(|remote| reference.starts_with(&format!("{remote}/")));
+    let local = reference_list.iter().any(|reference| reference == name && !is_remote(reference)).then(|| name.to_owned());
+    let remote = remote_list
+        .iter()
+        .find(|remote| *remote == "origin")
+        .into_iter()
+        .chain(remote_list.iter().filter(|remote| *remote != "origin"))
+        .map(|remote| format!("{remote}/{name}"))
+        .find(|reference| reference_list.iter().any(|candidate| candidate == reference));
+    if local.as_deref() == branch {
+        return Ok(remote);
+    }
+    match (local, remote) {
+        (Some(local), Some(remote)) => {
+            // An unreadable distance keeps the local baseline rather than failing the read.
+            let counts = line(path, &["rev-list", "--count", "--left-right", &format!("{local}...{remote}")]).unwrap_or_default();
+            let mut count_iter = counts.split_whitespace();
+            let local_only: usize = count_iter.next().and_then(|value| value.parse().ok()).unwrap_or(1);
+            let remote_only: usize = count_iter.next().and_then(|value| value.parse().ok()).unwrap_or(0);
+            Ok(Some(if local_only == 0 && remote_only > 0 { remote } else { local }))
+        }
+        (local, remote) => Ok(local.or(remote)),
+    }
+}
+
+/// The default branch a remote advertises through its symbolic `HEAD`, preferring `origin`.
+fn remote_default_branch(path: &Path) -> Result<Option<(String, String)>, String> {
+    let raw = line(path, &["for-each-ref", "--format=%(refname:short)%09%(symref)", "refs/remotes"])?;
+    let mut default_list = Vec::new();
+    for record in raw.lines() {
+        let Some((reference, symbol)) = record.split_once('\t') else { continue };
+        let Some((remote, _)) = reference.split_once('/') else { continue };
+        let Some(name) = symbol.strip_prefix(&format!("refs/remotes/{remote}/")) else { continue };
+        default_list.push((remote.to_owned(), name.to_owned()));
+    }
+    let index = default_list.iter().position(|(remote, _)| remote == "origin").unwrap_or(0);
+    Ok(default_list.into_iter().nth(index))
 }
 
 fn parse_status(byte_list: &[u8], path: PathBuf) -> Result<WorktreeData, String> {
@@ -285,7 +381,11 @@ fn parse_status(byte_list: &[u8], path: PathBuf) -> Result<WorktreeData, String>
     Ok(data)
 }
 
-fn commits(path: &Path) -> Result<Vec<CommitSummary>, String> {
+/// The newest commits of one revision range, with their line counts, from Git's own walk.
+///
+/// Each record starts with a unit separator so a `--shortstat` line can be attached to the
+/// commit above it without confusing it with the metadata itself.
+fn commits(path: &Path, range: &str) -> Result<Vec<CommitSummary>, String> {
     let raw = run(
         path,
         &[
@@ -293,27 +393,59 @@ fn commits(path: &Path) -> Result<Vec<CommitSummary>, String> {
             "-150",
             "--topo-order",
             "--no-show-signature",
-            "--format=%H%x00%P%x00%an%x00%ad%x00%s%x00",
+            "--format=%x1f%H%x1f%P%x1f%an%x1f%ad%x1f%s%x1f",
             "--date=format-local:%Y-%m-%d %H:%M:%S",
-            "HEAD",
+            "--shortstat",
+            range,
             "--",
         ],
     )?;
-    let field_list: Vec<_> = raw.split(|byte| *byte == 0).collect();
-    let mut commit_list = Vec::new();
-    for part_list in field_list.chunks(5) {
-        if part_list.len() < 5 {
-            break;
+    let mut commit_list: Vec<CommitSummary> = Vec::new();
+    for line in String::from_utf8_lossy(&raw).split('\n') {
+        let Some(fields) = line.strip_prefix('\x1f') else {
+            if line.contains(" changed")
+                && let Some(commit) = commit_list.last_mut()
+            {
+                let (additions, deletions) = parse_shortstat(line);
+                commit.additions = Some(additions);
+                commit.deletions = Some(deletions);
+            }
+            continue;
+        };
+        let mut field_iter = fields.split('\x1f');
+        let oid = field_iter.next().unwrap_or_default().trim().to_owned();
+        if oid.is_empty() {
+            continue;
         }
         commit_list.push(CommitSummary {
-            oid: String::from_utf8_lossy(part_list[0]).trim().into(),
-            parent_list: String::from_utf8_lossy(part_list[1]).split_whitespace().map(str::to_owned).collect(),
-            author: String::from_utf8_lossy(part_list[2]).into_owned(),
-            date: String::from_utf8_lossy(part_list[3]).into_owned(),
-            subject: String::from_utf8_lossy(part_list[4]).into_owned(),
+            oid,
+            parent_list: field_iter.next().unwrap_or_default().split_whitespace().map(str::to_owned).collect(),
+            author: field_iter.next().unwrap_or_default().to_owned(),
+            date: field_iter.next().unwrap_or_default().to_owned(),
+            subject: field_iter.next().unwrap_or_default().to_owned(),
+            additions: None,
+            deletions: None,
         });
     }
     Ok(commit_list)
+}
+
+/// The line counts of a `--shortstat` record such as " 2 files changed, 11 insertions(+), 1 deletion(-)".
+fn parse_shortstat(line: &str) -> (usize, usize) {
+    let mut additions = 0;
+    let mut deletions = 0;
+    for field in line.split(',') {
+        let mut part_iter = field.split_whitespace();
+        let Some(count) = part_iter.next().and_then(|value| value.parse::<usize>().ok()) else {
+            continue;
+        };
+        match part_iter.next() {
+            Some(noun) if noun.starts_with("insertion") => additions = count,
+            Some(noun) if noun.starts_with("deletion") => deletions = count,
+            _ => {}
+        }
+    }
+    (additions, deletions)
 }
 
 fn diff_arguments(path: &Path, revision: &Revision) -> Result<Vec<String>, String> {
@@ -330,9 +462,10 @@ fn diff_arguments(path: &Path, revision: &Revision) -> Result<Vec<String>, Strin
         Revision::Unstaged => {}
         Revision::Staged => argument_list.push("--cached".into()),
         Revision::Comparison(base) => {
-            let base = resolve(path, base)?;
-            let merge = line(path, &["merge-base", &base, "HEAD"])?;
-            argument_list.extend([merge, "HEAD".into()]);
+            // From the merge base to the working tree, so a pull request rehearsal includes
+            // staged and unstaged edits as well as commits. Untracked files are added by the
+            // history read, because `git diff` never shows them.
+            argument_list.push(comparison_merge(path, base)?);
         }
         Revision::Commit(oid) => {
             let oid = resolve(path, oid)?;
@@ -362,6 +495,53 @@ fn diff_arguments(path: &Path, revision: &Revision) -> Result<Vec<String>, Strin
 fn resolve(path: &Path, reference: &str) -> Result<String, String> {
     line(path, &["rev-parse", "--verify", "--end-of-options", &format!("{reference}^{{commit}}")])
 }
+
+/// The branch point a comparison diffs away from, matching a pull request's merge base.
+fn comparison_merge(path: &Path, base: &str) -> Result<String, String> {
+    let base = resolve(path, base)?;
+    line(path, &["merge-base", &base, "HEAD"])
+}
+
+/// What a pull request against `base` adds: its commits, its distance from both tips, and its
+/// changed file count, all read from local objects only.
+fn comparison_range(path: &Path, base: &str) -> Result<CompareRange, String> {
+    let base_oid = resolve(path, base)?;
+    let merge_base = line(path, &["merge-base", &base_oid, "HEAD"])?;
+    let counts = line(path, &["rev-list", "--count", "--left-right", &format!("HEAD...{base_oid}")])?;
+    let mut count_iter = counts.split_whitespace();
+    let ahead = count_iter.next().and_then(|value| value.parse().ok()).unwrap_or_default();
+    let behind = count_iter.next().and_then(|value| value.parse().ok()).unwrap_or_default();
+    let commit_list = commits(path, &format!("{merge_base}..HEAD"))?;
+    Ok(CompareRange {
+        base: base.to_owned(),
+        merge_base,
+        commit_list,
+        ahead,
+        behind,
+        file_count: 0,
+        additions: None,
+        deletions: None,
+    })
+}
+
+/// Line counts for an untracked file, which `git diff --numstat` omits.
+fn untracked_numstat(root: &Path, worktree: &Path, file: &Path) -> (Option<usize>, Option<usize>) {
+    match fs::read_file(root, worktree, file) {
+        FileContent::Text(source) => (Some(source.lines().count()), Some(0)),
+        _ => (None, None),
+    }
+}
+
+/// Adds up the changed-file statistics of one comparison, or `None` when a side is uncountable.
+fn total_numstat(file_list: &[FileChange]) -> (Option<usize>, Option<usize>) {
+    let mut additions = Some(0usize);
+    let mut deletions = Some(0usize);
+    for change in file_list {
+        additions = additions.zip(change.additions).map(|(sum, count)| sum + count);
+        deletions = deletions.zip(change.deletions).map(|(sum, count)| sum + count);
+    }
+    (additions, deletions)
+}
 fn dynamic(path: &Path, argument_list: &[String], tail_list: &[&OsStr]) -> Result<Vec<u8>, String> {
     let mut list: Vec<&OsStr> = argument_list.iter().map(OsStr::new).collect();
     list.extend_from_slice(tail_list);
@@ -378,12 +558,13 @@ pub fn history(root: &Path, path: &Path, revision: Revision) -> Result<HistoryDa
             let mut argument_list = diff_arguments(&path, &revision)?;
             argument_list.extend(["--numstat".into(), "-z".into(), "--".into()]);
             apply_numstat(&mut file_list, &dynamic(&path, &argument_list, &[])?);
-            Ok(HistoryData { revision, message: String::new(), file_list })
+            Ok(HistoryData { revision, message: String::new(), file_list, compare: None })
         }
         _ => {
-            let mut argument_list = diff_arguments(&path, &revision)?;
-            argument_list.extend(["--name-status".into(), "-z".into(), "--".into()]);
-            let raw = dynamic(&path, &argument_list, &[])?;
+            let base_arguments = diff_arguments(&path, &revision)?;
+            let mut list_arguments = base_arguments.clone();
+            list_arguments.extend(["--name-status".into(), "-z".into(), "--".into()]);
+            let raw = dynamic(&path, &list_arguments, &[])?;
             let mut file_list = Vec::new();
             let mut field_iter = raw.split(|byte| *byte == 0).filter(|field| !field.is_empty());
             while let Some(status) = field_iter.next() {
@@ -398,16 +579,45 @@ pub fn history(root: &Path, path: &Path, revision: Revision) -> Result<HistoryDa
                     deletions: None,
                 });
             }
-            let mut argument_list = diff_arguments(&path, &revision)?;
-            argument_list.extend(["--numstat".into(), "-z".into(), "--".into()]);
-            apply_numstat(&mut file_list, &dynamic(&path, &argument_list, &[])?);
-            let message = if let Revision::Commit(oid) = &revision {
-                let oid = resolve(&path, oid)?;
-                line(&path, &["show", "-s", "--no-show-signature", "--format=%B", &oid, "--"])?
-            } else {
-                "Local merge-base comparison; no remote request or fetch is performed.".into()
+            let mut stat_arguments = base_arguments;
+            stat_arguments.extend(["--numstat".into(), "-z".into(), "--".into()]);
+            apply_numstat(&mut file_list, &dynamic(&path, &stat_arguments, &[])?);
+            if matches!(revision, Revision::Comparison(_)) {
+                // A rehearsal shows what the working tree would contribute; Git's diff omits
+                // untracked files, so they are added as created files here.
+                let raw = run(&path, &["status", "--porcelain=v2", "--untracked-files=all", "-z"])?;
+                let status = parse_status(&raw, path.clone())?;
+                for change in status.unstaged_list.iter().filter(|change| change.status == '?') {
+                    if file_list.iter().any(|existing| existing.path == change.path) {
+                        continue;
+                    }
+                    let (additions, deletions) = untracked_numstat(root, &path, &change.path);
+                    file_list.push(FileChange { path: change.path.clone(), old_path: None, status: 'A', additions, deletions });
+                }
+                file_list.sort_by(|left, right| left.path.cmp(&right.path));
+            }
+            let message = match &revision {
+                Revision::Commit(oid) => {
+                    let oid = resolve(&path, oid)?;
+                    line(&path, &["show", "-s", "--no-show-signature", "--format=%B", &oid, "--"])?
+                }
+                Revision::Comparison(base) => {
+                    format!("Comparing HEAD and the working tree against {base} from their merge base. Only local objects are read; nothing is fetched, pushed, or requested from a remote.")
+                }
+                _ => String::new(),
             };
-            Ok(HistoryData { revision, message, file_list })
+            let compare = match &revision {
+                Revision::Comparison(base) => {
+                    let (additions, deletions) = total_numstat(&file_list);
+                    let mut range = comparison_range(&path, base)?;
+                    range.file_count = file_list.len();
+                    range.additions = additions;
+                    range.deletions = deletions;
+                    Some(range)
+                }
+                _ => None,
+            };
+            Ok(HistoryData { revision, message, file_list, compare })
         }
     }
 }
@@ -441,7 +651,8 @@ pub fn file(root: &Path, path: &Path, revision: Option<Revision>, file: &Path) -
             blob(&path, OsString::from(format!("{oid}:")), file)
         }
         Some(Revision::Staged) => blob(&path, OsString::from(":"), file),
-        Some(Revision::Comparison(_)) => blob(&path, OsString::from("HEAD:"), file),
+        // The rehearsal's readable side is the working tree it would commit.
+        Some(Revision::Comparison(_)) => fs::read_file(root, &path, file),
         _ => fs::read_file(root, &path, file),
     };
     let mut patch = None;
@@ -491,7 +702,8 @@ pub fn file(root: &Path, path: &Path, revision: Option<Revision>, file: &Path) -
                         }
                         Err(_) => notice = Some("Patch contains non-UTF-8 text and cannot be displayed".into()),
                     }
-                } else if *revision == Revision::Unstaged {
+                } else if matches!(revision, Revision::Unstaged | Revision::Comparison(_)) {
+                    // Git's diff never shows an untracked file, so it becomes an added patch.
                     let tracked = output(&path, &[OsStr::new("ls-files"), OsStr::new("--error-unmatch"), OsStr::new("--"), file.as_os_str()])?
                         .status
                         .success();

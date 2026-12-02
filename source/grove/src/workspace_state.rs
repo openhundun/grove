@@ -117,9 +117,13 @@ pub struct WorkspaceState {
     pub files_panel: ListPanelState,
     pub sessions_panel: ListPanelState,
     pub preview: bool,
-    pub compare: bool,
     pub commit_query: String,
-    pub base: usize,
+    /// The explicitly chosen comparison base; `None` shows this checkout's own changes.
+    pub base_ref: Option<String>,
+    /// The repository group the target menus list, `None` for this checkout; chosen by the user.
+    pub target_remote: Option<String>,
+    /// Whether `target_remote` is a user choice; until then the read seeds the default group.
+    pub target_remote_chosen: bool,
     pub col_ratio: f32,
     pub row_ratio: f32,
     /// Stable terminal session identity, independent of its position in the session list.
@@ -143,9 +147,10 @@ impl Default for WorkspaceState {
             files_panel: ListPanelState::new(true, false),
             sessions_panel: ListPanelState::new(false, false),
             preview: false,
-            compare: false,
             commit_query: String::new(),
-            base: 0,
+            base_ref: None,
+            target_remote: None,
+            target_remote_chosen: false,
             col_ratio: 0.2,
             row_ratio: 0.5,
             session: None,

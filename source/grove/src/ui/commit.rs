@@ -1,13 +1,83 @@
 use super::*;
-use ely_core::buttons::ButtonVariant;
-use ely_core::menus::DropdownMenu;
-use ely_core::menus::Menu;
-use ely_core::menus::MenuItem;
+use ely_core::forms::Run as MenuRun;
+use ely_core::overlays::Popover;
 
-/// The commit list keeps room for `YYYY-MM-DD HH:MM:SS`.
-const DATE_WIDTH: f32 = 132.;
+/// The spacer between two table columns; at the commits face it reads as one or two letters.
+const COLUMN_GAP: f32 = 8.;
+/// A very long author name may not eat the subject column.
+const AUTHOR_MAX_WIDTH: f32 = 160.;
+/// Line-count columns are right-aligned cells of one headerless table.
+const ADDITIONS_COLOR: u32 = 0x1a7f37;
+const DELETIONS_COLOR: u32 = 0xcf222e;
+
+/// The column widths of the headerless commit table.
+///
+/// Every row draws the same grid: the graph lane, the elastic subject, then the author, date and
+/// the two line-count columns. Those trailing columns are as wide as their widest value in the
+/// list, so the table spends no more room than its data needs while every row stays aligned.
+#[derive(Clone, Copy)]
+struct TableColumns {
+    graph: f32,
+    author: f32,
+    date: f32,
+    additions: f32,
+    deletions: f32,
+}
+
 impl Grove {
-    pub(super) fn history_row(&self, selection: HistorySelection, label: String, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Sizes the trailing columns from their widest value; the subject takes what remains.
+    fn table_columns(&self, window: &Window, data: &WorktreeData) -> TableColumns {
+        let typography = &self.settings.commits;
+        let numeric = &self.settings.editor;
+        let (size, weight) = (typography.font_size, typography.font_weight);
+        // The two uncommitted rows sit in the same table, so their totals widen the stat columns.
+        let (unstaged_additions, unstaged_deletions) = list_totals(&data.unstaged_list);
+        let (staged_additions, staged_deletions) = list_totals(&data.staged_list);
+        let mut additions = [unstaged_additions, staged_additions].into_iter().flatten().max().unwrap_or(0);
+        let mut deletions = [unstaged_deletions, staged_deletions].into_iter().flatten().max().unwrap_or(0);
+        let mut author_width: f32 = 0.;
+        let mut author_list: Vec<&str> = Vec::new();
+        let mut widest_date: &str = "";
+        for commit in &data.commit_list {
+            additions = additions.max(commit.additions.unwrap_or(0));
+            deletions = deletions.max(commit.deletions.unwrap_or(0));
+            if !commit.author.is_empty() && !author_list.contains(&commit.author.as_str()) {
+                author_list.push(commit.author.as_str());
+                author_width = author_width.max(text_width(window, &commit.author, &typography.font_family, size, weight));
+            }
+            if commit.date.chars().count() > widest_date.chars().count() {
+                widest_date = &commit.date;
+            }
+        }
+        // `—` marks the commits Git cannot count; the column still has to fit the sign and digits.
+        let additions_width = text_width(window, &format!("+{additions}"), &numeric.font_family, size, weight).max(text_width(window, "—", &numeric.font_family, size, weight));
+        let deletions_width = text_width(window, &format!("−{deletions}"), &numeric.font_family, size, weight).max(text_width(window, "—", &numeric.font_family, size, weight));
+        TableColumns {
+            graph: (self.view().graph_list.iter().map(|row| row.lane_count).max().unwrap_or(1) as f32 * 12. + 20.).max(36.),
+            author: author_width.min(AUTHOR_MAX_WIDTH),
+            date: if widest_date.is_empty() {
+                0.
+            } else {
+                text_width(window, widest_date, &numeric.font_family, size, weight)
+            },
+            additions: additions_width,
+            deletions: deletions_width,
+        }
+    }
+
+    /// A special commit row (unstaged or staged changes) in the same column grid as commits.
+    #[allow(clippy::too_many_arguments)]
+    fn history_row(
+        &self,
+        selection: HistorySelection,
+        label: String,
+        index: usize,
+        additions: Option<usize>,
+        deletions: Option<usize>,
+        columns: TableColumns,
+        numeric_font: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let typography = &self.settings.commits;
         h_flex()
             .id(("history", index))
@@ -16,121 +86,404 @@ impl Grove {
             .items_center()
             .overflow_hidden()
             .refine_style(&typography.style())
-            .cursor_pointer()
+            .gap(px(COLUMN_GAP))
+            .pr(px(8.))
             .border_b_1()
             .border_color(rgb(0xf1f1f4))
             .when(self.state().history == selection, |this| this.bg(rgb(SELECT)))
             .hover(|this| this.bg(rgb(SURFACE)))
-            .child(history_dot())
-            .child(div().flex_1().flex_shrink_0().whitespace_nowrap().child(label))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_history(selection, cx)))
+            .child(history_dot(columns.graph))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+            // The author and date slots keep the trailing columns on the commits' grid.
+            .child(div().w(px(columns.author)).flex_shrink_0())
+            .child(div().w(px(columns.date)).flex_shrink_0())
+            .child(stat_cell(additions, '+', columns.additions, ADDITIONS_COLOR, numeric_font))
+            .child(stat_cell(deletions, '−', columns.deletions, DELETIONS_COLOR, numeric_font))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_row(selection, cx)))
     }
 
-    /// A dropdown of the local base refs, replacing the click-through cycle.
-    fn compare_base_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.state().base;
-        let base_list = self.view().worktree_data.as_ref().map(|data| data.base_ref_list.clone()).unwrap_or_default();
-        let label = base_list.get(current).cloned().unwrap_or_else(|| "No local base ref".into());
-        let mut menu = Menu::new();
-        if base_list.is_empty() {
-            menu = menu.item(MenuItem::new("No local base ref").disabled(true));
+    /// One commit row: graph, subject, author and the date column, shared by the workspace history
+    /// and the comparison range so both scopes look the same.
+    fn commit_row(&self, index: usize, columns: TableColumns, numeric_font: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let Some(commit) = self.view().worktree_data.as_ref().and_then(|data| data.commit_list.get(index)) else {
+            return div().into_any_element();
+        };
+        let Some(graph) = self.view().graph_list.get(index) else {
+            return div().into_any_element();
+        };
+        let typography = &self.settings.commits;
+        h_flex()
+            .id(("commit", index))
+            .h(px(typography.row_height()))
+            .flex_shrink_0()
+            .items_center()
+            .overflow_hidden()
+            .refine_style(&typography.style())
+            .gap(px(COLUMN_GAP))
+            .pr(px(8.))
+            .border_b_1()
+            .border_color(rgb(0xf1f1f4))
+            .cursor_pointer()
+            .when(self.state().history == HistorySelection::Commit(index), |this| this.bg(rgb(SELECT)))
+            .hover(|this| this.bg(rgb(SURFACE)))
+            .child(commit_graph(graph, columns.graph))
+            // The subject yields so the right-hand columns keep one fixed grid.
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(commit.subject.clone()))
+            .child(
+                div()
+                    .w(px(columns.author))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(rgb(MUTED))
+                    .child(commit.author.clone()),
+            )
+            .child(
+                div()
+                    .w(px(columns.date))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .font_family(numeric_font.clone())
+                    .text_color(rgb(META))
+                    .child(commit.date.clone()),
+            )
+            .child(stat_cell(commit.additions, '+', columns.additions, ADDITIONS_COLOR, &numeric_font))
+            .child(stat_cell(commit.deletions, '−', columns.deletions, DELETIONS_COLOR, &numeric_font))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_row(HistorySelection::Commit(index), cx)))
+            .into_any_element()
+    }
+
+    /// This checkout's repository name, the source side of the comparison.
+    fn repository_name(&self) -> String {
+        self.view()
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.repository_list.get(self.state().repo))
+            .map(|repository| repository.name.clone())
+            .or_else(|| self.view().root.file_name().map(|name| name.to_string_lossy().into_owned()))
+            .unwrap_or_default()
+    }
+
+    /// The read-only source box: the checked-out branch of this panel's worktree.
+    fn source_branch_label(&self) -> String {
+        let Some(data) = &self.view().worktree_data else { return "no checkout".into() };
+        data.branch
+            .clone()
+            .unwrap_or_else(|| data.head.as_deref().map(|head| format!("detached {}", &head[..head.len().min(8)])).unwrap_or_else(|| "unborn".into()))
+    }
+
+    /// The selected comparison target, when a comparison is active.
+    fn selected_base(&self) -> Option<&CompareBase> {
+        let data = self.view().worktree_data.as_ref()?;
+        let reference = self.state().base_ref.as_ref()?;
+        data.base_ref_list.iter().find(|base| &base.reference == reference)
+    }
+
+    /// The repository group the target boxes show: the active comparison's group, else the group
+    /// the user picked, else this repository. `None` is this repository.
+    fn target_remote(&self) -> Option<String> {
+        match self.selected_base() {
+            Some(base) => base.remote.clone(),
+            None => self.state().target_remote.clone(),
         }
-        for (index, reference) in base_list.iter().enumerate() {
+    }
+
+    /// The repository label for one group of targets.
+    fn group_label(&self, remote: &Option<String>) -> String {
+        remote.clone().unwrap_or_else(|| self.repository_name())
+    }
+
+    /// The target branch label; `None` means no target branch, which is the local view.
+    fn target_branch_label(&self) -> Option<String> {
+        self.selected_base().map(branch_name)
+    }
+
+    /// The target repository rows: this repository first, then each remote publishing branches.
+    fn target_repo_rows(&self, cx: &mut Context<Self>) -> Vec<(SharedString, MenuRun)> {
+        let Some(data) = &self.view().worktree_data else { return Vec::new() };
+        let mut row_list = Vec::new();
+        for remote in data.compare_repository_list() {
             let owner = cx.weak_entity();
-            menu = menu.item(MenuItem::radio(reference.clone(), index == current).on_click(move |_, cx| {
-                let _ = owner.update(cx, |this, cx| this.select_base(index, cx));
-            }));
+            let label: SharedString = self.group_label(&remote).into();
+            let group = remote.clone();
+            row_list.push((
+                label,
+                Rc::new(move |_: &mut Window, cx: &mut App| {
+                    let _ = owner.update(cx, |this, cx| this.select_target_repo(group.clone(), cx));
+                }) as MenuRun,
+            ));
         }
-        DropdownMenu::new("compare-base", label, menu).variant(ButtonVariant::Ghost).into_any_element()
+        row_list
     }
 
-    pub(super) fn select_base(&mut self, base: usize, cx: &mut Context<Self>) {
+    /// The target branch rows for the shown repository group. Picking the active branch again
+    /// drops it, which returns to the local view.
+    fn target_branch_rows(&self, cx: &mut Context<Self>) -> Vec<(SharedString, MenuRun)> {
+        let Some(data) = &self.view().worktree_data else { return Vec::new() };
+        let group = self.target_remote();
+        let mut row_list = Vec::new();
+        for base in data.base_ref_list.iter().filter(|base| base.remote == group) {
+            let owner = cx.weak_entity();
+            let label: SharedString = branch_name(base).into();
+            let reference = base.reference.clone();
+            row_list.push((
+                label,
+                Rc::new(move |_: &mut Window, cx: &mut App| {
+                    let _ = owner.update(cx, |this, cx| this.toggle_target_branch(reference.clone(), cx));
+                }) as MenuRun,
+            ));
+        }
+        row_list
+    }
+
+    /// One comparison box width: the design width, or less when this commits panel cannot hold
+    /// the three boxes beside its title and refresh action. Switching a value never changes it.
+    fn compare_box_width(&self, window: &Window) -> f32 {
+        let viewport = window.viewport_size();
+        let content_width = (f32::from(viewport.width) - CHROME).max(600.);
+        let column_width = (content_width * self.state().col_ratio).clamp(200., content_width - 360.);
+        let panel_width = content_width - column_width;
+        let ui = &self.settings.ui;
+        let title_width = text_width(window, "Commits", &ui.font_family, ui.font_size, ui.font_weight);
+        // Header padding, the title, the refresh action, the gaps and the arrow are fixed.
+        let gap_count = COMPARE_BOX_COUNT - 1.;
+        let fixed = 8. + title_width + 24. + COMPARE_ROW_GAP * gap_count + COMPARE_ARROW_WIDTH;
+        ((panel_width - fixed) / COMPARE_BOX_COUNT).clamp(COMPARE_BOX_MIN_WIDTH, COMPARE_BOX_WIDTH)
+    }
+
+    /// The comparison bar: the read-only source branch, an arrow, then the target repository and
+    /// branch boxes. Box widths follow the panel, never the chosen values, so targets never move.
+    fn compare_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let style = self.settings.secondary_ui_style();
+        let box_width = self.compare_box_width(window);
+        let source_branch = self.source_branch_label();
+        let repo_label = self.group_label(&self.target_remote());
+        let branch_label = self.target_branch_label();
+        let branch_aria = match &branch_label {
+            Some(label) => format!("Target branch: {label}"),
+            None => "Target branch: not selected".to_owned(),
+        };
+        let repo_trigger_label = repo_label.clone();
+        let repo_box = compare_box(repo_label, true, false, box_width)
+            .id("compare-target-repo-trigger")
+            .role(Role::Button)
+            .aria_label(format!("Target repository: {repo_trigger_label}"))
+            .cursor_pointer()
+            .hover(|this| this.bg(rgb(SURFACE)))
+            .into_any_element();
+        let repo_control = compare_menu(
+            "compare-target-repo",
+            box_width,
+            style.clone(),
+            move |toggle| {
+                compare_box(repo_trigger_label.clone(), true, false, box_width)
+                    .id("compare-target-repo-trigger")
+                    .role(Role::Button)
+                    .aria_label(format!("Target repository: {repo_trigger_label}"))
+                    .cursor_pointer()
+                    .hover(|this| this.bg(rgb(SURFACE)))
+                    .on_click(move |_, window, cx| toggle(window, cx))
+                    .into_any_element()
+            },
+            self.target_repo_rows(cx),
+            repo_box,
+        );
+        let branch_trigger_label = branch_label.clone();
+        let branch_box = match &branch_label {
+            Some(label) => compare_box(label.clone(), true, false, box_width),
+            None => compare_box("", true, true, box_width),
+        }
+        .id("compare-target-branch-trigger")
+        .role(Role::Button)
+        .aria_label(branch_aria.clone())
+        .cursor_pointer()
+        .hover(|this| this.bg(rgb(SURFACE)))
+        .into_any_element();
+        let branch_control = compare_menu(
+            "compare-target-branch",
+            box_width,
+            style.clone(),
+            move |toggle| {
+                let trigger = match &branch_trigger_label {
+                    Some(label) => compare_box(label.clone(), true, false, box_width),
+                    None => compare_box("", true, true, box_width),
+                };
+                trigger
+                    .id("compare-target-branch-trigger")
+                    .role(Role::Button)
+                    .aria_label(branch_aria.clone())
+                    .cursor_pointer()
+                    .hover(|this| this.bg(rgb(SURFACE)))
+                    .on_click(move |_, window, cx| toggle(window, cx))
+                    .into_any_element()
+            },
+            self.target_branch_rows(cx),
+            branch_box,
+        );
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(COMPARE_ROW_GAP))
+            .refine_style(&style)
+            .child(compare_box(source_branch, false, false, box_width))
+            .child(icon_view(IconName::ArrowRight, COMPARE_ARROW_WIDTH, MUTED))
+            .child(repo_control)
+            .child(branch_control)
+            .into_any_element()
+    }
+
+    /// A table row press. In a comparison, pressing the selected row again deselects it, which
+    /// shows the whole pull request; the local scope keeps a selection.
+    fn select_row(&mut self, selection: HistorySelection, cx: &mut Context<Self>) {
+        let deselect = self.state().base_ref.is_some() && self.state().history == selection && selection != HistorySelection::Comparison;
+        self.select_history(if deselect { HistorySelection::Comparison } else { selection }, cx);
+    }
+
+    /// Picks a comparison target by ref name; the active one picked again drops it and returns to
+    /// the local view, so the branch menu needs no separate clear row.
+    pub(super) fn toggle_target_branch(&mut self, reference: String, cx: &mut Context<Self>) {
+        if self.state().base_ref.as_deref() == Some(reference.as_str()) {
+            self.clear_base(cx);
+        } else {
+            self.select_base(reference, cx);
+        }
+    }
+
+    /// Picks a comparison target by ref name; a bare branch check keeps stale names out.
+    fn select_base(&mut self, reference: String, cx: &mut Context<Self>) {
         let view = &mut self.workspace_list[self.active];
-        view.state.base = base;
-        view.state.compare = true;
+        if !view.worktree_data.as_ref().is_some_and(|data| data.base_ref_list.iter().any(|base| base.reference == reference)) {
+            return;
+        }
+        view.state.base_ref = Some(reference);
+        view.compare_range = None;
         self.select_history(HistorySelection::Comparison, cx);
     }
 
-    pub(super) fn commits(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let compare = self.state().compare;
-        let typography = &self.settings.commits;
-        let mut head = self
-            .chrome("Commits")
-            .child(div().flex_1())
-            .child(self.segment("workspace-scope", "Workspace", !compare).on_click(cx.listener(|this, _, _, cx| {
-                this.state_mut().compare = false;
-                this.select_history(HistorySelection::Unstaged, cx);
-            })))
-            .child(self.segment("pr-scope", "PR", compare).on_click(cx.listener(|this, _, _, cx| {
-                this.state_mut().compare = true;
-                this.select_history(HistorySelection::Comparison, cx);
-            })));
-        if compare {
-            head = head.child(self.compare_base_menu(cx));
+    /// Drops the target branch and returns to this checkout's own changes.
+    pub(super) fn clear_base(&mut self, cx: &mut Context<Self>) {
+        let view = &mut self.workspace_list[self.active];
+        view.state.base_ref = None;
+        view.compare_range = None;
+        self.select_history(HistorySelection::Unstaged, cx);
+    }
+
+    /// Picks the repository group whose branches the target menu lists. The comparison itself
+    /// starts only when a target branch is chosen, so this returns to the local view.
+    pub(super) fn select_target_repo(&mut self, remote: Option<String>, cx: &mut Context<Self>) {
+        if self.target_remote() == remote {
+            return;
         }
-        head = head.child(self.refresh_button("refresh-commits", "Refresh worktree history", RefreshTarget::Worktree, cx));
+        let view = &mut self.workspace_list[self.active];
+        view.state.target_remote = remote;
+        view.state.target_remote_chosen = true;
+        view.state.base_ref = None;
+        view.compare_range = None;
+        self.select_history(HistorySelection::Unstaged, cx);
+    }
+
+    /// Rows of the comparison scope: the uncommitted rows a PR would carry, and the commits the
+    /// branch adds on top of its base.
+    #[allow(clippy::too_many_arguments)]
+    fn comparison_rows(
+        &self,
+        mut body: gpui::Stateful<gpui::Div>,
+        data: &WorktreeData,
+        filtering: bool,
+        query: &str,
+        columns: TableColumns,
+        numeric_font: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        if self.view().compare_range.is_none() {
+            let notice = if data.base_ref_list.is_empty() {
+                "No target branch to compare against. Create a branch or fetch a remote first."
+            } else if self.view().loading {
+                "Reading comparison…"
+            } else {
+                "This target has no merge base with HEAD; select another branch."
+            };
+            body = body.child(self.notice(notice));
+        }
+        if !filtering {
+            let (unstaged_additions, unstaged_deletions) = list_totals(&data.unstaged_list);
+            let (staged_additions, staged_deletions) = list_totals(&data.staged_list);
+            body = body
+                .child(self.history_row(
+                    HistorySelection::Unstaged,
+                    "Unstaged changes".into(),
+                    0,
+                    unstaged_additions,
+                    unstaged_deletions,
+                    columns,
+                    numeric_font,
+                    cx,
+                ))
+                .child(self.history_row(HistorySelection::Staged, "Staged changes".into(), 1, staged_additions, staged_deletions, columns, numeric_font, cx));
+        }
+        let Some(range) = &self.view().compare_range else {
+            return body;
+        };
+        let mut match_count = 0;
+        for commit in &range.commit_list {
+            if filtering && !(commit.subject.to_lowercase().contains(query) || commit.author.to_lowercase().contains(query) || commit.oid.to_lowercase().contains(query)) {
+                continue;
+            }
+            // The range is rendered from the loaded history so its graph row and selection match.
+            let Some(index) = data.commit_list.iter().position(|candidate| candidate.oid == commit.oid) else {
+                continue;
+            };
+            match_count += 1;
+            body = body.child(self.commit_row(index, columns, numeric_font.clone(), cx));
+        }
+        if filtering && match_count == 0 {
+            body = body.child(self.notice("No commits match this search"));
+        }
+        body
+    }
+
+    pub(super) fn commits(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let comparing = self.state().base_ref.is_some();
+        let head = self.chrome("Commits").child(div().flex_1()).child(self.compare_controls(window, cx)).child(self.refresh_button(
+            "refresh-commits",
+            "Refresh worktree history",
+            RefreshTarget::Worktree,
+            cx,
+        ));
         let mut body = v_flex().id("commit-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.view().commit_scroll);
         let query = self.state().commit_query.clone();
         let filtering = !query.is_empty();
         let mut body_has_row = false;
         if let Some(data) = &self.view().worktree_data {
-            if compare {
-                body = body.child(self.history_row(HistorySelection::Comparison, "Local merge-base → HEAD · no remote PR metadata".into(), 2, cx));
+            let columns = self.table_columns(window, data);
+            // Numeric columns use the fixed-width editor face so they align row to row.
+            let numeric_font = self.settings.editor.font_family.clone();
+            if comparing {
+                body = self.comparison_rows(body, data, filtering, &query, columns, &numeric_font, cx);
             } else {
                 if !filtering {
+                    let (unstaged_additions, unstaged_deletions) = list_totals(&data.unstaged_list);
+                    let (staged_additions, staged_deletions) = list_totals(&data.staged_list);
                     body = body
-                        .child(self.history_row(HistorySelection::Unstaged, format!("Unstaged changes ({})", data.unstaged_list.len()), 0, cx))
-                        .child(self.history_row(HistorySelection::Staged, format!("Staged changes ({})", data.staged_list.len()), 1, cx));
+                        .child(self.history_row(
+                            HistorySelection::Unstaged,
+                            "Unstaged changes".into(),
+                            0,
+                            unstaged_additions,
+                            unstaged_deletions,
+                            columns,
+                            &numeric_font,
+                            cx,
+                        ))
+                        .child(self.history_row(HistorySelection::Staged, "Staged changes".into(), 1, staged_additions, staged_deletions, columns, &numeric_font, cx));
                 }
-                let graph_width = (self.view().graph_list.iter().map(|row| row.lane_count).max().unwrap_or(1) as f32 * 12. + 20.).max(36.);
-                // Numeric columns use the fixed-width editor face so they align row to row.
-                let numeric_font = self.settings.editor.font_family.clone();
-                // The fixed columns grow with the configured size instead of clipping the date.
-                let date_width = (typography.font_size * 11.8).max(DATE_WIDTH);
                 for (index, commit) in data.commit_list.iter().enumerate() {
                     if filtering && !(commit.subject.to_lowercase().contains(&query) || commit.author.to_lowercase().contains(&query) || commit.oid.to_lowercase().contains(&query)) {
                         continue;
                     }
                     body_has_row = true;
-                    body = body.child(
-                        h_flex()
-                            .id(("commit", index))
-                            .h(px(typography.row_height()))
-                            .flex_shrink_0()
-                            .items_center()
-                            .overflow_hidden()
-                            .refine_style(&typography.style())
-                            .gap(px(8.))
-                            .pr(px(8.))
-                            .border_b_1()
-                            .border_color(rgb(0xf1f1f4))
-                            .cursor_pointer()
-                            .when(self.state().history == HistorySelection::Commit(index), |this| this.bg(rgb(SELECT)))
-                            .hover(|this| this.bg(rgb(SURFACE)))
-                            .child(commit_graph(&self.view().graph_list[index], graph_width))
-                            // The subject yields so the right-hand columns keep one fixed grid.
-                            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(commit.subject.clone()))
-                            .child(
-                                div()
-                                    .max_w(px(160.))
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_color(rgb(MUTED))
-                                    .child(commit.author.clone()),
-                            )
-                            .child(
-                                div()
-                                    .w(px(date_width))
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .font_family(numeric_font.clone())
-                                    .text_color(rgb(META))
-                                    .child(commit.date.clone()),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.select_history(HistorySelection::Commit(index), cx))),
-                    );
+                    body = body.child(self.commit_row(index, columns, numeric_font.clone(), cx));
                 }
                 if data.commit_list.is_empty() {
                     body = body.child(self.notice("No commits on this worktree (unborn HEAD)"));
@@ -145,9 +498,135 @@ impl Grove {
     }
 }
 
-fn history_dot() -> AnyElement {
+/// The comparison boxes at the design width: the source branch and the two target boxes share one
+/// width. A narrow commits panel shrinks all three evenly instead of clipping the refresh action,
+/// and values changing never resize a box.
+const COMPARE_BOX_COUNT: f32 = 3.;
+const COMPARE_BOX_WIDTH: f32 = 200.;
+const COMPARE_BOX_MIN_WIDTH: f32 = 64.;
+/// The comparison row's own spacing: the gap between its children and the arrow between the pairs.
+const COMPARE_ROW_GAP: f32 = 5.;
+const COMPARE_ARROW_WIDTH: f32 = 12.;
+
+/// A comparison dropdown: `trigger` opens a text-only panel exactly as wide as the box. A row
+/// press runs its action and closes the panel; a press outside, and Escape, close it too.
+fn compare_menu(
+    id: &'static str,
+    box_width: f32,
+    style: StyleRefinement,
+    trigger: impl FnOnce(MenuRun) -> AnyElement + 'static,
+    row_list: Vec<(SharedString, MenuRun)>,
+    plain: AnyElement,
+) -> AnyElement {
+    if row_list.is_empty() {
+        return plain;
+    }
+    Popover::with_opener(
+        id,
+        move |toggle| trigger(toggle),
+        move |close, window, _cx| {
+            // ely's popover surface pads its body by p_3 and draws a 1px border. Keep the side
+            // padding for the row inset, but cancel the vertical padding: a menu is rows, not a
+            // card, so only the small body padding and the border separate rows from its edges.
+            let rem = window.rem_size();
+            let pad = f32::from(rems(0.75).to_pixels(rem));
+            let body_width = (box_width - pad * 2. - 2.).max(80.);
+            let mut body = v_flex().w(px(body_width)).py(px(4.)).mt(px(-pad)).mb(px(-pad)).refine_style(&style);
+            for (index, (label, run)) in row_list.into_iter().enumerate() {
+                let close = close.clone();
+                body = body.child(
+                    div()
+                        .id((id, index))
+                        .role(Role::MenuItem)
+                        .aria_label(label.clone())
+                        .flex()
+                        .items_center()
+                        .h(px(24.))
+                        .px(px(8.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_color(rgb(SECONDARY))
+                        .hover(|this| this.bg(rgb(SURFACE)))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            run(window, cx);
+                            close(window, cx);
+                        })
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label)),
+                );
+            }
+            body.into_any_element()
+        },
+    )
+    .into_any_element()
+}
+
+/// One box of the comparison bar: a value and, for menus, a small chevron.
+fn compare_box(label: impl Into<SharedString>, chevron: bool, muted: bool, width: f32) -> gpui::Div {
+    let label: SharedString = label.into();
+    h_flex()
+        .flex_shrink_0()
+        .w(px(width))
+        .items_center()
+        .gap(px(3.))
+        .px(px(6.))
+        .h(px(20.))
+        .rounded(px(3.))
+        .bg(rgb(BG))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .text_color(rgb(if muted { MUTED } else { SECONDARY }))
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+        .when(chevron, |this| this.child(icon_view(IconName::ChevronDown, 12., MUTED)))
+}
+
+/// The shaped width of `text` in one table face, used to size the headerless table's columns.
+fn text_width(window: &Window, text: &str, font_family: &SharedString, font_size: f32, font_weight: u16) -> f32 {
+    let font = Font { family: font_family.clone(), weight: FontWeight(font_weight as f32), ..Font::default() };
+    let run = TextRun { len: text.len(), font, color: black(), background_color: None, underline: None, strikethrough: None };
+    f32::from(window.text_system().layout_line(text, px(font_size), &[run], None).width)
+}
+
+fn branch_name(base: &CompareBase) -> String {
+    match &base.remote {
+        Some(remote) => base.reference.strip_prefix(&format!("{remote}/")).unwrap_or(&base.reference).to_owned(),
+        None => base.reference.clone(),
+    }
+}
+
+/// One right-aligned line-count cell; an em dash marks counts Git cannot report.
+fn stat_cell(value: Option<usize>, sign: char, width: f32, color: u32, numeric_font: &SharedString) -> AnyElement {
     div()
-        .w(px(36.))
+        .w(px(width))
+        .flex_shrink_0()
+        .text_right()
+        .whitespace_nowrap()
+        .font_family(numeric_font.clone())
+        .text_color(rgb(if value.is_some() { color } else { META }))
+        .child(match value {
+            Some(count) => format!("{sign}{count}"),
+            None => "—".into(),
+        })
+        .into_any_element()
+}
+
+/// The added and deleted line totals of one changed-file list.
+fn list_totals(file_list: &[FileChange]) -> (Option<usize>, Option<usize>) {
+    let mut additions = Some(0usize);
+    let mut deletions = Some(0usize);
+    for change in file_list {
+        additions = additions.zip(change.additions).map(|(sum, count)| sum + count);
+        deletions = deletions.zip(change.deletions).map(|(sum, count)| sum + count);
+    }
+    (additions, deletions)
+}
+
+/// The graph lane of an uncommitted row: a hollow accent ring, the way a merge commit is drawn,
+/// because these rows are not commits of their own.
+fn history_dot(width: f32) -> AnyElement {
+    div()
+        .w(px(width.max(36.)))
+        .h_full()
         .flex_shrink_0()
         .child(
             canvas(
@@ -157,8 +636,8 @@ fn history_dot() -> AnyElement {
                     window.paint_quad(quad(
                         Bounds::new(center - point(px(3.), px(3.)), size(px(6.), px(6.))),
                         px(3.),
-                        rgb(ACCENT),
-                        px(0.),
+                        rgb(BG),
+                        px(1.5),
                         rgb(ACCENT),
                         BorderStyle::Solid,
                     ));

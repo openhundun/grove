@@ -50,6 +50,8 @@ mod tests {
                 subject: String::new(),
                 author: String::new(),
                 date: String::new(),
+                additions: None,
+                deletions: None,
             })
             .collect();
         let graph_list = project(&commit_list);

@@ -213,10 +213,13 @@ fn full_context_uses_root_commit_first_parent_and_comparison_merge_base() {
     fixture.write("file.txt", selected_source.replace("line 035\n", "dirty index\n"));
     fixture.git(&["add", "--", "file.txt"]);
     fixture.write("file.txt", selected_source.replace("line 075\n", "dirty worktree\n"));
+    // A comparison rehearses the working tree: the staged edit is reverted there, so only the
+    // unstaged edit shows up net.
+    let working_source = selected_source.replace("line 075\n", "dirty worktree\n");
     for (revision, before, after) in [
         (Revision::Commit(root_oid), "", root_source.as_str()),
         (Revision::Commit(selected_oid), root_source.as_str(), selected_source.as_str()),
-        (Revision::Comparison("comparison-base".into()), root_source.as_str(), selected_source.as_str()),
+        (Revision::Comparison("comparison-base".into()), root_source.as_str(), working_source.as_str()),
     ] {
         let data = fixture.file(revision, "file.txt");
         assert_full_patch(&data, before, after);
@@ -534,4 +537,158 @@ fn discover_reads_the_upstream_and_its_distance() {
     assert_eq!(worktree.upstream.as_deref(), Some("origin/main"));
     assert_eq!((worktree.ahead, worktree.behind), (Some(1), Some(0)));
     assert!(!worktree.dirty);
+}
+
+#[test]
+fn comparison_bases_open_on_the_pull_request_base_not_the_first_ref() {
+    let fixture = GitFixture::new();
+    std::fs::create_dir_all(fixture.path.join(".git/info")).unwrap();
+    fixture.write(".git/info/exclude", "remote.git/\n");
+    for directory in ["src", "develop", "feature"] {
+        std::fs::create_dir_all(fixture.path.join(directory)).unwrap();
+    }
+    fixture.write("src/main.txt", "main v1\n");
+    fixture.commit("C1 main scaffold");
+    fixture.git(&["branch", "develop"]);
+    fixture.write("src/main.txt", "main v2\n");
+    fixture.commit("C2 main feature");
+    // A monthly preview branch rebuilt from an old main commit, with other people's work.
+    fixture.git(&["checkout", "--quiet", "develop"]);
+    fixture.write("develop/preview.txt", "preview v1\n");
+    fixture.commit("D1 develop preview");
+    fixture.write("develop/wip.rs", "fn wip() {}\n");
+    fixture.commit("D2 develop parallel work");
+    fixture.git(&["checkout", "--quiet", "main"]);
+    fixture.write("src/api.rs", "fn api() {}\n");
+    fixture.commit("C3 main api");
+    fixture.git(&["init", "--quiet", "--bare", "remote.git"]);
+    fixture.git(&["remote", "add", "origin", "./remote.git"]);
+    fixture.git(&["push", "--quiet", "origin", "main"]);
+    fixture.git(&["push", "--quiet", "origin", "develop"]);
+    fixture.git(&["fetch", "--quiet", "origin"]);
+    fixture.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    // The pull request branch was cut from the baseline and adds its own commits.
+    fixture.git(&["checkout", "--quiet", "-b", "feature/xxx", "origin/main"]);
+    fixture.write("feature/feature.rs", "pub fn feature() {}\n");
+    fixture.commit("F1 feature api");
+    fixture.write("feature/tests.rs", "#[test] fn feature() {}\n");
+    fixture.commit("F2 feature tests");
+
+    let data = worktree(&fixture.path, &fixture.path).unwrap();
+    assert_eq!(data.branch.as_deref(), Some("feature/xxx"));
+    // `develop` sorts first and the branch itself is also a ref; the request base leads instead.
+    assert_eq!(data.base_ref_list.first().map(|base| base.reference.as_str()), Some("main"));
+    assert_eq!(data.base_ref_list.first().and_then(|base| base.remote.as_deref()), None);
+    assert!(!data.base_ref_list.iter().any(|base| base.reference == "feature/xxx"));
+    for reference in ["develop", "origin/develop", "origin/main"] {
+        assert!(data.base_ref_list.iter().any(|base| base.reference == reference), "{reference}");
+    }
+    // The menu groups local branches before remote ones, and remote refs keep their remote name.
+    assert!(data.base_ref_list.iter().any(|base| base.remote.is_none()));
+    let origin_start = data.base_ref_list.iter().position(|base| base.remote.as_deref() == Some("origin")).unwrap();
+    assert!(data.base_ref_list[origin_start..].iter().all(|base| base.remote.as_deref() == Some("origin")));
+    assert!(data.base_ref_list[..origin_start].iter().all(|base| base.remote.is_none()));
+
+    let baseline = history(&fixture.path, &fixture.path, Revision::Comparison("main".into())).unwrap();
+    let range = baseline.compare.as_ref().expect("pull request range");
+    assert_eq!(range.base, "main");
+    assert_eq!((range.ahead, range.behind), (2, 0));
+    assert_eq!(
+        range.commit_list.iter().map(|commit| commit.subject.as_str()).collect::<Vec<_>>(),
+        ["F2 feature tests", "F1 feature api"]
+    );
+    // The main tip is the merge base, so only the branch's own files differ.
+    assert_eq!(range.file_count, 2);
+    assert_eq!(baseline.file_list.len(), 2);
+
+    // The diverged preview branch is still offered, and its request view carries the main
+    // commits the preview lacks; this is the large diff the default must not open on.
+    let preview = history(&fixture.path, &fixture.path, Revision::Comparison("develop".into())).unwrap();
+    let range = preview.compare.as_ref().expect("preview range");
+    // Our side adds C2, C3 and the feature commits; the preview's own work stays behind.
+    assert_eq!((range.ahead, range.behind), (4, 2));
+    assert!(range.commit_list.iter().any(|commit| commit.subject == "C2 main feature"));
+    assert!(!range.commit_list.iter().any(|commit| commit.subject == "D2 develop parallel work"));
+    assert!(range.file_count > baseline.file_list.len());
+}
+
+#[test]
+fn comparison_base_prefers_the_remote_tip_over_a_stale_local_baseline() {
+    let fixture = GitFixture::new();
+    std::fs::create_dir_all(fixture.path.join(".git/info")).unwrap();
+    fixture.write(".git/info/exclude", "remote.git/\n");
+    fixture.write("a.txt", "a\n");
+    fixture.commit("root");
+    fixture.git(&["init", "--quiet", "--bare", "remote.git"]);
+    fixture.git(&["remote", "add", "origin", "./remote.git"]);
+    fixture.git(&["push", "--quiet", "-u", "origin", "main"]);
+    fixture.git(&["fetch", "--quiet", "origin"]);
+    fixture.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    // A peer advances the baseline remote while the local copy stays behind.
+    fixture.git(&["checkout", "--quiet", "-b", "peer", "origin/main"]);
+    fixture.write("b.txt", "b\n");
+    fixture.commit("peer");
+    fixture.git(&["push", "--quiet", "origin", "HEAD:main"]);
+    fixture.git(&["checkout", "--quiet", "main"]);
+    fixture.git(&["fetch", "--quiet", "origin"]);
+    fixture.git(&["checkout", "--quiet", "-b", "feature/stale"]);
+    fixture.write("feature.txt", "feature\n");
+    fixture.commit("feature");
+
+    let data = worktree(&fixture.path, &fixture.path).unwrap();
+    // Comparing against the stale local main would replay the peer commit into the request.
+    assert_eq!(data.base_ref_list.first().map(|base| base.reference.as_str()), Some("origin/main"));
+    assert!(data.base_ref_list.iter().any(|base| base.reference == "main"));
+}
+
+#[test]
+fn comparison_rehearses_committed_staged_unstaged_and_untracked_changes() {
+    let fixture = GitFixture::new();
+    fixture.write("base.txt", "base\n");
+    fixture.write("staged.txt", "staged v1\n");
+    fixture.write("unstaged.txt", "unstaged v1\n");
+    fixture.commit("root");
+    fixture.git(&["checkout", "--quiet", "-b", "feature/rehearse"]);
+    fixture.write("committed.txt", "committed\n");
+    fixture.commit("feature commit");
+    fixture.write("staged.txt", "staged v2\n");
+    fixture.git(&["add", "--", "staged.txt"]);
+    fixture.write("unstaged.txt", "unstaged v2\n");
+    fixture.write("untracked.txt", "untracked line\n");
+
+    let rehearsal = history(&fixture.path, &fixture.path, Revision::Comparison("main".into())).unwrap();
+    let range = rehearsal.compare.as_ref().expect("rehearsal range");
+    assert_eq!(range.ahead, 1);
+    let path_list: Vec<&Path> = rehearsal.file_list.iter().map(|change| change.path.as_path()).collect();
+    for file in ["committed.txt", "staged.txt", "unstaged.txt", "untracked.txt"] {
+        assert!(path_list.contains(&Path::new(file)), "{file}");
+    }
+    let untracked = rehearsal.file_list.iter().find(|change| change.path == Path::new("untracked.txt")).unwrap();
+    assert_eq!((untracked.status, untracked.additions, untracked.deletions), ('A', Some(1), Some(0)));
+    // The aggregate is the whole rehearsal: +1 committed, +1/-1 staged, +1/-1 unstaged, +1 untracked.
+    assert_eq!((range.file_count, range.additions, range.deletions), (4, Some(4), Some(2)));
+
+    let revision = Some(Revision::Comparison("main".into()));
+    let staged = file(&fixture.path, &fixture.path, revision.clone(), Path::new("staged.txt")).unwrap();
+    assert!(matches!(&staged.content, FileContent::Text(source) if source.as_ref() == "staged v2\n"));
+    let patch = staged.patch.as_deref().unwrap();
+    assert!(patch.contains("-staged v1") && patch.contains("+staged v2"));
+    let untracked = file(&fixture.path, &fixture.path, revision, Path::new("untracked.txt")).unwrap();
+    assert!(untracked.patch.as_deref().unwrap().contains("+untracked line"));
+}
+
+#[test]
+fn commit_summaries_carry_line_counts_from_shortstat() {
+    let fixture = GitFixture::new();
+    fixture.write("file.txt", "a\nb\n");
+    fixture.commit("root adds two lines");
+    fixture.write("file.txt", "a\nb\nc\n");
+    fixture.commit("grow adds one line");
+    fixture.write("file.txt", "a\nc\n");
+    fixture.commit("shrink deletes one line");
+    let commit_list = commits(&fixture.path, "HEAD").unwrap();
+    assert_eq!(commit_list.len(), 3);
+    assert_eq!((commit_list[0].additions, commit_list[0].deletions), (Some(0), Some(1)));
+    assert_eq!((commit_list[1].additions, commit_list[1].deletions), (Some(1), Some(0)));
+    assert_eq!((commit_list[2].additions, commit_list[2].deletions), (Some(2), Some(0)));
 }

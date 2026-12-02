@@ -332,23 +332,29 @@ impl Grove {
     pub(super) fn terminal_detail(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = self.view();
         let session = view.state.session.and_then(|id| view.session_list.iter().find(|session| session.id == id));
+        // The dock's right side keeps the same chrome as every other panel; its title actions are
+        // not decided yet, so the bar is just the title.
+        let head = self.chrome("Terminal").child(div().flex_1());
         if let Some(terminal) = session.and_then(|session| session.terminal.as_ref()) {
             let show_find = self.find.visible && self.find.target == Some(FindTarget::Terminal);
-            return div()
+            let body = div()
                 .relative()
-                .size_full()
+                .flex_1()
                 .min_w_0()
                 .min_h_0()
                 .overflow_hidden()
                 .child(terminal.clone())
-                .when(show_find, |body| body.child(self.find_overlay(cx)))
-                .into_any_element();
+                .when(show_find, |body| body.child(self.find_overlay(cx)));
+            return v_flex().size_full().child(head).child(body).into_any_element();
         }
-        let Some(session) = session else { return self.notice("No terminal session selected") };
+        let Some(session) = session else {
+            return v_flex().size_full().child(head).child(self.notice("No terminal session selected")).into_any_element();
+        };
         let workspace_id = view.id;
         let session_id = session.id;
         v_flex()
             .size_full()
+            .child(head)
             .child(self.notice(session.error.clone().unwrap_or_else(|| "Terminal unavailable".into())))
             .child(
                 h_flex()
