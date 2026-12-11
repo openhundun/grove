@@ -8,22 +8,29 @@ edition = "2024"
 version = "0.1.0"
 
 [workspace.dependencies]
-ely-core       = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "627b3cd9b1efcbecfbd1527df6334ea0e7ba6bd9", default-features = false, features = ["fonts"] }
+ely-core       = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "504e21d477a48dd36bdefae1114203e82836419b", default-features = false, features = ["fonts"] }
 ely-editor     = { path = "vendor/ely-editor" }
 ely-git        = { path = "vendor/ely-git" }
 ely-terminal   = { path = "vendor/ely-terminal" }
-gpui-kit       = { version = "=0.11.0" }
+gpui-kit       = { version = "=0.13.0" }
 grove-core     = { path = "source/grove-core" }
 grove-platform = { path = "source/grove-platform" }
 grove-runtime  = { path = "source/grove-runtime" }
 markdown       = { version = "=1.0.0" }
-notify         = { version = "=8.2.2" }
-rust-embed     = { version = "=8.13.0", features = ["include-exclude", "interpolate-folder-path", "debug-embed"] }
-serde_json     = { version = "=1.0.154" }
+notify         = { version = "=9.0.0" }
+rust-embed     = { version = "=8.14.0", features = ["include-exclude", "interpolate-folder-path", "debug-embed"] }
+serde_json     = { version = "=1.0.157" }
 smol           = { version = "=2.0.2" }
 
 [profile.dev]
 opt-level = 1
+
+[patch.crates-io]
+gpui-pre         = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "0a82813795f95dc1c66ac444c1dd4ee5f2b2eb56" }
+gpui-pre-windows = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "0a82813795f95dc1c66ac444c1dd4ee5f2b2eb56" }
+gpui-pre-macos   = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "0a82813795f95dc1c66ac444c1dd4ee5f2b2eb56" }
+gpui-pre-linux   = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "0a82813795f95dc1c66ac444c1dd4ee5f2b2eb56" }
+gpui-pre-d3d11   = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "0a82813795f95dc1c66ac444c1dd4ee5f2b2eb56" }
 
 [patch."https://github.com/ELY-Open-Source/Ely-GPUI-Components.git"]
 ely-editor   = { path = "vendor/ely-editor" }

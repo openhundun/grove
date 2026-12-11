@@ -12,22 +12,22 @@ version      = "0.2.0"
 
 [package.metadata.upstream]
 patch    = "Diff viewer family, pixel size, base weight and line-height builders shape and cache the same fonts they paint; configured line-height defines equal fixed row slots with inset focus borders and full-height backgrounds; Unified uses one two-axis viewport, Split uses two real viewports with bidirectionally linked axes, independently clamped horizontal ranges and per-pane scrollbar chrome, including live typography changes. Folded context has persistent inline Expand/Minimize controls on real hunk headers, explicit unchanged source ranges for trailing/all-unchanged sections, and separate on_open/on_close events. A cached side-aware, one-based custom highlighter receives literal source lines, preserving the default lexer when absent; missing EOF newlines are metadata rendered outside source text, with CRLF bytes preserved."
-revision = "627b3cd9b1efcbecfbd1527df6334ea0e7ba6bd9"
+revision = "504e21d477a48dd36bdefae1114203e82836419b"
 
 [features]
 test-support = ["ely-core/test-support", "gpui/test-support", "gpui/leak-detection"]
 
 [dependencies]
-ely-core   = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "627b3cd9b1efcbecfbd1527df6334ea0e7ba6bd9", default-features = false }
-ely-editor = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "627b3cd9b1efcbecfbd1527df6334ea0e7ba6bd9" }
-gpui       = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+ely-core   = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "504e21d477a48dd36bdefae1114203e82836419b", default-features = false }
+ely-editor = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "504e21d477a48dd36bdefae1114203e82836419b" }
+gpui       = { package = "gpui-pre", version = "=0.3.16", default-features = false }
 log        = "0.4"
 similar    = { version = "3.2", default-features = false, features = ["std", "text", "inline", "unicode"] }
 
 # The native text system and Ely's own fonts, for the commit footer's Linux test.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-ely-core      = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "627b3cd9b1efcbecfbd1527df6334ea0e7ba6bd9", default-features = false, features = ["fonts"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "wayland", "x11"] }
+ely-core      = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "504e21d477a48dd36bdefae1114203e82836419b", default-features = false, features = ["fonts"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit", "wayland", "x11"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 similar = { version = "3.2", default-features = false, features = ["wasm32_web_time"] }

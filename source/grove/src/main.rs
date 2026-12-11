@@ -72,7 +72,7 @@ fn main() {
         if let Some(titlebar) = options.titlebar.as_mut() {
             titlebar.title = Some("Grove".into());
         }
-        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Grove::new(root_list, window, cx))).expect("failed to open Grove window");
+        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Grove::new(root_list, window, cx))).detach_and_log_err(cx);
         cx.activate(true);
     });
 }
