@@ -18,15 +18,15 @@ revision = "504e21d477a48dd36bdefae1114203e82836419b"
 test-support = ["ely-core/test-support", "gpui/test-support", "gpui/leak-detection"]
 
 [dependencies]
-ely-core   = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "504e21d477a48dd36bdefae1114203e82836419b", default-features = false }
-ely-editor = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "504e21d477a48dd36bdefae1114203e82836419b" }
+ely-core   = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom", default-features = false }
+ely-editor = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom" }
 gpui       = { package = "gpui-pre", version = "=0.3.16", default-features = false }
 log        = "0.4"
 similar    = { version = "3.2", default-features = false, features = ["std", "text", "inline", "unicode"] }
 
 # The native text system and Ely's own fonts, for the commit footer's Linux test.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-ely-core      = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "504e21d477a48dd36bdefae1114203e82836419b", default-features = false, features = ["fonts"] }
+ely-core      = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom", default-features = false, features = ["fonts"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit", "wayland", "x11"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]

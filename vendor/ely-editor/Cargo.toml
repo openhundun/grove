@@ -15,8 +15,8 @@ revision = "504e21d477a48dd36bdefae1114203e82836419b"
 test-support = ["ely-core/test-support", "gpui/test-support", "gpui/leak-detection"]
 
 [dependencies]
-ely-charts = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "504e21d477a48dd36bdefae1114203e82836419b" }
-ely-core   = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components.git", rev = "504e21d477a48dd36bdefae1114203e82836419b", default-features = false }
+ely-charts = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom" }
+ely-core   = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom", default-features = false }
 gpui       = { package = "gpui-pre", version = "=0.3.16", default-features = false }
 log        = { version = "0.4" }
 regex      = { version = "1" }
