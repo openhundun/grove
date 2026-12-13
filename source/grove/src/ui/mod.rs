@@ -530,6 +530,7 @@ impl Grove {
         })
         .width(px(960.))
         .height(px(680.))
+        .close_button(true)
         .child(self.settings_panel.clone())
     }
 
