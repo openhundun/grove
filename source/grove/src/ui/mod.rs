@@ -528,7 +528,8 @@ impl Grove {
                 cx.notify();
             });
         })
-        .fullscreen()
+        .width(px(960.))
+        .height(px(680.))
         .child(self.settings_panel.clone())
     }
 
