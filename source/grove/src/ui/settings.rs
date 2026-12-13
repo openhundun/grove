@@ -23,11 +23,14 @@ use ely_settings::SettingsLayout;
 use ely_settings::SettingsRow;
 use ely_settings::SettingsSearch;
 use ely_settings::SettingsSection;
+use gpui_kit::App;
 use gpui_kit::AppContext as _;
 use gpui_kit::Context;
 use gpui_kit::ElementId;
 use gpui_kit::Entity;
 use gpui_kit::EventEmitter;
+use gpui_kit::FocusHandle;
+use gpui_kit::Focusable as _;
 use gpui_kit::IntoElement;
 use gpui_kit::ParentElement as _;
 use gpui_kit::Render;
@@ -152,6 +155,10 @@ impl SettingsPanel {
             error,
             config_path,
         }
+    }
+
+    pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search.read(cx).focus_handle(cx)
     }
 
     pub(super) fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {

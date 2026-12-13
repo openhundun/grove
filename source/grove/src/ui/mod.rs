@@ -519,6 +519,7 @@ impl Grove {
 
     fn settings_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().downgrade();
+        let search_focus = self.settings_panel.read(cx).focus_handle(cx);
         Dialog::new("grove-settings", "Settings", move |_, cx| {
             let Some(entity) = entity.upgrade() else {
                 return;
@@ -531,6 +532,7 @@ impl Grove {
         .width(px(960.))
         .height(px(680.))
         .close_button(true)
+        .focus_first(search_focus)
         .child(self.settings_panel.clone())
     }
 
