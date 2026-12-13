@@ -15,6 +15,7 @@ use crate::workspace_state::WorkspaceState;
 use ely_core::forms::InputEvent;
 use ely_core::forms::TextInput;
 use ely_core::menus::MenuItem;
+use ely_core::overlays::Dialog;
 use ely_core::primitives::FocusScope;
 use ely_editor::CodeEditor;
 use ely_editor::LineNumbers;
@@ -275,8 +276,6 @@ pub struct Grove {
     active: usize,
     next_workspace_id: usize,
     focus: FocusHandle,
-    settings_focus: FocusHandle,
-    settings_return_focus: Option<FocusHandle>,
     body_bounds: Rc<Cell<Bounds<Pixels>>>,
     drag_axis: Option<DragAxis>,
     settings: crate::settings::Settings,
@@ -314,8 +313,6 @@ impl Grove {
             active: 0,
             next_workspace_id,
             focus,
-            settings_focus: cx.focus_handle(),
-            settings_return_focus: None,
             body_bounds: Rc::new(Cell::new(Bounds::default())),
             drag_axis: None,
             settings,
@@ -506,77 +503,33 @@ impl Grove {
         cx.notify();
     }
 
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_settings(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             return;
         }
-        self.settings_return_focus = window.focused(cx);
         self.settings_open = true;
         self.drag_axis = None;
-        window.focus(&self.settings_focus, cx);
         cx.notify();
     }
 
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_settings(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
-        let focus = self.settings_return_focus.take().unwrap_or_else(|| self.focus.clone());
-        window.focus(&focus, cx);
         cx.notify();
     }
 
-    fn settings_modal(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let viewport = window.viewport_size();
-        let width = (f32::from(viewport.width) - 80.).clamp(400., 960.);
-        let height = (f32::from(viewport.height) - 100.).clamp(360., 720.);
-        div()
-            .id("settings-backdrop")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(0x00000055))
-            .refine_style(&self.settings.secondary_ui_style())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.close_settings(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.close_settings(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(
-                FocusScope::new(&self.settings_focus)
-                    .trap()
-                    .node("settings-dialog", Role::Dialog, "Settings", None)
-                    .w(px(width))
-                    .h(px(height))
-                    .child(
-                        v_flex()
-                            .size_full()
-                            .rounded(px(10.))
-                            .shadow_lg()
-                            .bg(rgb(BG))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .overflow_hidden()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                self.chrome("Settings").h(px(40.)).child(div().flex_1()).child(
-                                    self.icon_button("close-settings", IconName::X, "Close Settings")
-                                        .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))),
-                                ),
-                            )
-                            .child(div().flex_1().min_h_0().min_w_0().child(self.settings_panel.clone())),
-                    ),
-            )
-            .into_any_element()
+    fn settings_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity().downgrade();
+        Dialog::new("grove-settings", "Settings", move |_, cx| {
+            let Some(entity) = entity.upgrade() else {
+                return;
+            };
+            entity.update(cx, |this, cx| {
+                this.settings_open = false;
+                cx.notify();
+            });
+        })
+        .fullscreen()
+        .child(self.settings_panel.clone())
     }
 
     fn request(&mut self, index: usize, request: ReadRequest, cx: &mut Context<Self>) {
@@ -1577,7 +1530,7 @@ impl Render for Grove {
                         .child(self.status_bar(cx)),
                 ),
             )
-            .children(self.settings_open.then(|| self.settings_modal(window, cx)))
+            .children(self.settings_open.then(|| self.settings_dialog(cx)))
     }
 }
 

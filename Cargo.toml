@@ -10,6 +10,7 @@ version = "0.1.0"
 [workspace.dependencies]
 ely-core       = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom", default-features = false, features = ["fonts"] }
 ely-editor     = { path = "vendor/ely-editor" }
+ely-settings   = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom" }
 ely-git        = { path = "vendor/ely-git" }
 ely-terminal   = { path = "vendor/ely-terminal" }
 gpui-kit       = { version = "=0.13.0" }

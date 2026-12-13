@@ -6,6 +6,7 @@ version = { workspace = true }
 [dependencies]
 ely-core       = { workspace = true }
 ely-editor     = { workspace = true }
+ely-settings   = { workspace = true }
 ely-git        = { workspace = true }
 ely-terminal   = { workspace = true }
 gpui-kit       = { workspace = true }

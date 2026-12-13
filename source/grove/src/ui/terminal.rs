@@ -192,13 +192,6 @@ impl Grove {
         let terminal_focus = session.terminal.as_ref().map(|terminal| terminal.focus_handle(cx));
         let rename_focus = session.rename_input.as_ref().map(|input| input.focus_handle(cx));
         let removed_focused = terminal_focus.as_ref().is_some_and(|focus| focus.is_focused(window)) || rename_focus.as_ref().is_some_and(|focus| focus.is_focused(window));
-        if self
-            .settings_return_focus
-            .as_ref()
-            .is_some_and(|focus| terminal_focus.as_ref() == Some(focus) || rename_focus.as_ref() == Some(focus))
-        {
-            self.settings_return_focus = Some(self.focus.clone());
-        }
         for session in &mut view.session_list {
             if session
                 .rename_return_focus
@@ -308,9 +301,6 @@ impl Grove {
         session.rename_subscription = None;
         session.rename_input = None;
         let return_focus = session.rename_return_focus.take();
-        if self.settings_return_focus.as_ref().is_some_and(|focus| *focus == input.focus_handle(cx)) {
-            self.settings_return_focus = Some(self.focus.clone());
-        }
         if index == self.active && focused && !self.settings_open {
             window.focus(return_focus.as_ref().unwrap_or(&self.focus), cx);
         }
