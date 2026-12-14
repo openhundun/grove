@@ -98,6 +98,11 @@ pub fn start(root: &Path) -> Option<Watch> {
     Some(Watch { watcher, receiver })
 }
 
+/// Whether `path` is a directory that now holds a `.git` entry, as a worktree just created does.
+pub fn holds_repository(path: &Path) -> bool {
+    path.is_dir() && path.join(".git").exists()
+}
+
 /// Which refresh family a changed path belongs to; `None` means the change cannot affect the UI.
 ///
 /// `kind` matters for the Git directory itself: on imprecise backends (macOS FSEvents without
@@ -152,6 +157,17 @@ mod tests {
             kind("/workspace/grove/vendor/ely-git/src/viewer.rs"),
             Some(Change::Files(PathBuf::from("/workspace/grove/vendor/ely-git/src/viewer.rs")))
         );
+    }
+
+    #[test]
+    fn a_new_worktree_directory_asks_for_repository_discovery() {
+        let root = std::env::temp_dir().join(format!("grove-worktree-{}", std::process::id()));
+        let worktree = root.join("feature");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(worktree.join(".git"), "gitdir: /workspace/main/.git/worktrees/feature").unwrap();
+        assert!(holds_repository(&worktree));
+        assert!(!holds_repository(&worktree.join(".git")));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

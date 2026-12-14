@@ -159,6 +159,8 @@ struct WorkspaceView {
     watching: bool,
     /// A batch arrived while a read was in flight and still needs one refresh.
     watch_dirty: bool,
+    /// A skipped batch could add or remove a repository or worktree, so activation must rediscover.
+    repository_dirty: bool,
 }
 impl WorkspaceView {
     fn new(root: PathBuf, next_id: &mut usize, settings: &crate::settings::Settings) -> Self {
@@ -198,6 +200,7 @@ impl WorkspaceView {
             _watch_task: None,
             watching: false,
             watch_dirty: false,
+            repository_dirty: false,
         }
     }
     fn worktree(&self) -> Option<&WorktreeSnapshot> {
@@ -557,7 +560,12 @@ impl Grove {
     fn refresh_panel(&mut self, target: RefreshTarget, _: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
         match target {
-            RefreshTarget::Repositories => self.refresh(index, cx),
+            RefreshTarget::Repositories => {
+                let view = &mut self.workspace_list[index];
+                view.watch_dirty = false;
+                view.repository_dirty = false;
+                self.refresh(index, cx);
+            }
             RefreshTarget::Worktree => {
                 let view = &mut self.workspace_list[index];
                 view.file_map.clear();
@@ -638,12 +646,15 @@ impl Grove {
         };
         // An in-flight read already observes the current tree when it lands, but activation must
         // catch up on a batch that arrived meanwhile.
+        let new_worktree = !batch.git && !batch.repositories && batch.files.iter().any(|path| fs_watch::holds_repository(path));
         if self.workspace_list[index].loading {
             self.workspace_list[index].watch_dirty = true;
+            self.workspace_list[index].repository_dirty |= batch.repositories || batch.git || new_worktree;
             return;
         }
         self.workspace_list[index].watch_dirty = false;
-        if batch.repositories {
+        self.workspace_list[index].repository_dirty = false;
+        if batch.repositories || new_worktree {
             self.refresh(index, cx);
             return;
         }
@@ -707,8 +718,14 @@ impl Grove {
         if view.watching && !view.watch_dirty {
             return;
         }
+        let discover = view.repository_dirty || !view.watching;
         self.workspace_list[index].watch_dirty = false;
-        self.reload_worktree(index, cx);
+        self.workspace_list[index].repository_dirty = false;
+        if discover {
+            self.refresh(index, cx);
+        } else {
+            self.reload_worktree(index, cx);
+        }
     }
 
     fn receive(&mut self, event: ReadEvent, cx: &mut Context<Self>) {
@@ -745,6 +762,7 @@ impl Grove {
                 view.snapshot = Some(snapshot);
                 view.root = view.snapshot.as_ref().unwrap().root.clone();
                 view.file_map.clear();
+                cx.notify();
                 if let Some(worktree) = view.worktree() {
                     let path = worktree.path.clone();
                     view.selected_worktree = Some(path.clone());

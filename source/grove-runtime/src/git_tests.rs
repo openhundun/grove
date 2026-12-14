@@ -523,6 +523,22 @@ fn discover_reports_dirty_checkouts_and_untracked_content() {
 }
 
 #[test]
+fn discovery_sees_a_worktree_created_after_the_first_read() {
+    let fixture = GitFixture::new();
+    fixture.write("file.txt", "base\n");
+    fixture.commit("root");
+    assert_eq!(discover(&fixture.path).unwrap().repository_list[0].worktree_list.len(), 1);
+    fixture.git(&["worktree", "add", "--quiet", "-b", "feature", "feature"]);
+    let workspace = discover(&fixture.path).unwrap();
+    let worktree = workspace.repository_list[0]
+        .worktree_list
+        .iter()
+        .find(|worktree| worktree.branch.as_deref() == Some("feature"))
+        .unwrap();
+    assert_eq!(worktree.path, fixture.path.join("feature").canonicalize().unwrap());
+}
+
+#[test]
 fn discover_reads_the_upstream_and_its_distance() {
     let fixture = GitFixture::new();
     fixture.write("a.txt", "a\n");
