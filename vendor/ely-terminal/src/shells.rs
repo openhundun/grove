@@ -1,26 +1,13 @@
-use crate::buttons::ButtonVariant;
-use crate::buttons::IconButton;
-use crate::menus::Menu;
-use crate::menus::MenuItem;
-use crate::menus::SplitButton;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::IconSize;
-use crate::theme::TextSize;
-use gpui::AnyElement;
-use gpui::App;
-use gpui::ElementId;
-use gpui::FontWeight;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
 use std::rc::Rc;
+
+use gpui::{AnyElement, App, ElementId, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+
+use crate::{
+    buttons::{ButtonVariant, IconButton},
+    menus::{Menu, MenuItem, SplitButton},
+    primitives::{Icon, IconName},
+    theme::{ActiveTheme, ControlSize, IconSize, TextSize},
+};
 
 /// A shell a terminal can start: its name and its program.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,8 +180,7 @@ impl RenderOnce for TerminalToolbar {
 
 #[cfg(test)]
 mod tests {
-    use super::ShellChoice;
-    use super::ShellSelector;
+    use super::{ShellChoice, ShellSelector};
 
     #[test]
     fn a_default_past_the_shells_keeps_the_one_before() {

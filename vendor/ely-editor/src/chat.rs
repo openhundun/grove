@@ -1,29 +1,13 @@
-use crate::buttons::Button;
-use crate::buttons::ButtonVariant;
-use crate::buttons::IconButton;
-use crate::forms::Input;
-use crate::forms::TextInput;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::IconSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use gpui::App;
-use gpui::Div;
-use gpui::ElementId;
-use gpui::Entity;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::Refineable;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::StyleRefinement;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
 use std::rc::Rc;
+
+use gpui::{App, Div, ElementId, Entity, IntoElement, ParentElement, Refineable, RenderOnce, SharedString, StyleRefinement, Styled, Window, div};
+
+use crate::{
+    buttons::{Button, ButtonVariant, IconButton},
+    forms::{Input, TextInput},
+    primitives::{Icon, IconName},
+    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
+};
 
 type OnAsk = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;

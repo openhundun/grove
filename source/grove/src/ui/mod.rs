@@ -253,10 +253,9 @@ enum FindTarget {
 
 /// One hit in the detail surface: a preview byte range or a visible diff row.
 #[derive(Clone, Debug)]
-struct FindMatch {
-    row: Option<usize>,
-    pane: Option<DiffSide>,
-    range: Range<usize>,
+enum FindMatch {
+    Preview(Range<usize>),
+    Diff { row: usize, side: DiffSide, line: usize, range: Range<usize> },
 }
 
 #[derive(Default)]
@@ -1112,6 +1111,7 @@ impl Grove {
                     .font_weight(FontWeight(typography.font_weight as f32))
                     .line_height(typography.line_height)
                     .read_only()
+                    .read_only_notice(false)
                     .show_caret(false)
             }));
         }
@@ -1145,6 +1145,7 @@ impl Grove {
                     .font_weight(FontWeight(self.settings.editor.font_weight as f32))
                     .line_height(self.settings.editor.line_height)
                     .read_only()
+                    .read_only_notice(false)
                     .show_caret(false);
                 if is_markdown {
                     editor.highlighter(markdown::highlighter(source))

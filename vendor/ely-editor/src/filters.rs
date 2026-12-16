@@ -1,23 +1,14 @@
-use crate::buttons::ToggleButton;
-use crate::buttons::ToggleItem;
-use crate::forms::Input;
-use crate::forms::TextInput;
-use crate::i18n;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::TextSize;
-use gpui::App;
-use gpui::ElementId;
-use gpui::Entity;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
 use std::rc::Rc;
+
+use gpui::{App, ElementId, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+
+use crate::{
+    buttons::{ToggleButton, ToggleItem},
+    forms::{Input, TextInput},
+    i18n,
+    primitives::IconName,
+    theme::{ActiveTheme, ControlSize, TextSize},
+};
 
 /// Whether a path passes comma-separated globs: some include pattern when there are any, and no exclude one.
 pub fn passes(path: &str, include: &str, exclude: &str) -> bool {

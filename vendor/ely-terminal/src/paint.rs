@@ -1,33 +1,17 @@
-use super::frame::Frame;
-use super::frame::Lit;
-use super::frame::Style;
-use super::links::Target;
-use super::view::Terminal;
-use crate::primitives::caret_bar;
+use std::{ops::Range, rc::Rc};
+
 use alacritty_terminal::vte::ansi::CursorShape;
-use gpui::BorderStyle;
-use gpui::Bounds;
-use gpui::ElementInputHandler;
-use gpui::Entity;
-use gpui::Font;
-use gpui::FontStyle;
-use gpui::FontWeight;
-use gpui::Hsla;
-use gpui::IntoElement;
-use gpui::Pixels;
-use gpui::Size;
-use gpui::StrikethroughStyle;
-use gpui::Styled;
-use gpui::TextAlign;
-use gpui::TextRun;
-use gpui::UnderlineStyle;
-use gpui::canvas;
-use gpui::fill;
-use gpui::outline;
-use gpui::point;
-use gpui::size;
-use std::ops::Range;
-use std::rc::Rc;
+use gpui::{
+    BorderStyle, Bounds, ElementInputHandler, Entity, Font, FontStyle, FontWeight, Hsla, IntoElement, Pixels, Size, StrikethroughStyle, Styled, TextAlign, TextRun, UnderlineStyle, canvas, fill,
+    outline, point, size,
+};
+
+use super::{
+    frame::{Frame, Lit, Style},
+    links::Target,
+    view::Terminal,
+};
+use crate::primitives::caret_bar;
 
 /// How a terminal paints: font and cell, ink, and the colors of what it marks.
 pub(crate) struct Look {
@@ -148,4 +132,42 @@ pub(crate) fn grid(terminal: Entity<Terminal>, frame: Rc<Frame>, hovered: Option
         },
     )
     .size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(bold: bool, italic: bool) -> Style {
+        Style { fg: gpui::black(), bg: None, bold, italic, underline: false, strike: false }
+    }
+
+    fn base(weight: f32, style: FontStyle) -> Font {
+        Font { weight: FontWeight(weight), style, ..Font::default() }
+    }
+
+    #[test]
+    fn bold_prints_heavier_than_the_base_font() {
+        let run = font(&style(true, false), &base(300.0, FontStyle::Normal));
+        assert_eq!(run.weight, FontWeight(600.0), "300 bolds as 600, not 700");
+        let run = font(&style(true, false), &base(400.0, FontStyle::Normal));
+        assert_eq!(run.weight, FontWeight::BOLD, "400 bolds as 700, as before");
+    }
+
+    #[test]
+    fn bold_stops_at_black() {
+        let run = font(&style(true, false), &base(800.0, FontStyle::Normal));
+        assert_eq!(run.weight, FontWeight::BLACK);
+        let run = font(&style(true, false), &base(900.0, FontStyle::Normal));
+        assert_eq!(run.weight, FontWeight::BLACK);
+    }
+
+    #[test]
+    fn a_run_that_is_not_italic_keeps_the_base_style() {
+        let run = font(&style(false, false), &base(300.0, FontStyle::Italic));
+        assert_eq!(run.style, FontStyle::Italic, "the base face stays italic");
+        assert_eq!(run.weight, FontWeight(300.0), "and keeps its weight");
+        let run = font(&style(false, true), &base(300.0, FontStyle::Normal));
+        assert_eq!(run.style, FontStyle::Italic, "an italic run asks for italic");
+    }
 }

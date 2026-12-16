@@ -1,34 +1,15 @@
-use crate::buttons::ButtonVariant;
-use crate::buttons::IconButton;
-use crate::buttons::SegmentedControl;
-use crate::forms::Choice;
-use crate::forms::JsonInput;
-use crate::forms::NumberInput;
-use crate::forms::Select;
-use crate::forms::Switch;
-use crate::forms::TextInput;
-use crate::i18n;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::format::decimals;
-use gpui::App;
-use gpui::ElementId;
-use gpui::Entity;
-use gpui::FontWeight;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
 use std::rc::Rc;
+
+use gpui::{App, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*};
+
+use crate::{
+    buttons::{ButtonVariant, IconButton, SegmentedControl},
+    forms::{Choice, JsonInput, NumberInput, Select, Switch, TextInput},
+    i18n,
+    primitives::IconName,
+    theme::{ActiveTheme, ControlSize, Radius, TextSize},
+    typography::format::decimals,
+};
 
 /// A setting's value and the form it takes.
 #[derive(Clone, Debug, PartialEq)]

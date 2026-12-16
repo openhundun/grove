@@ -1,19 +1,12 @@
-use super::buffer::Buffer;
-use super::cursor::Selection;
-use super::state::CodeEditor;
-use super::syntax;
-use crate::EditorEvent;
-use crate::anchors;
-use crate::forms::Highlight;
-use crate::forms::History;
-use gpui::App;
-use gpui::Context;
-use gpui::FontStyle;
-use gpui::HighlightStyle;
-use gpui::StrikethroughStyle;
-use std::fmt;
-use std::ops::Range;
-use std::rc::Rc;
+use std::{fmt, ops::Range, rc::Rc};
+
+use gpui::{App, Context, FontStyle, HighlightStyle, StrikethroughStyle};
+
+use super::{buffer::Buffer, cursor::Selection, state::CodeEditor, syntax};
+use crate::{
+    forms::{Highlight, History},
+    {EditorEvent, anchors},
+};
 
 /// Undo keeps at most this many bytes of past text.
 pub(crate) const HISTORY_BYTES: usize = 64 << 20;

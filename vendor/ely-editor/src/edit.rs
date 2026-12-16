@@ -1,14 +1,13 @@
-use super::anchors;
-use super::buffer::Buffer;
-use super::cursor::Motion;
-use super::cursor::Selection;
-use super::cursor::merged;
-use super::cursor::replace_each;
-use super::state::CodeEditor;
-use gpui::ClipboardItem;
-use gpui::Context;
-use gpui::ScrollStrategy;
 use std::ops::Range;
+
+use gpui::{ClipboardItem, Context, ScrollStrategy};
+
+use super::{
+    anchors,
+    buffer::Buffer,
+    cursor::{Motion, Selection, merged, replace_each},
+    state::CodeEditor,
+};
 
 /// Pairs typing an opener closes at once.
 const PAIRS: [(char, char); 5] = [('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\'')];
@@ -171,7 +170,8 @@ impl CodeEditor {
                 .selections
                 .iter()
                 .map(|selection| {
-                    let column = self.buffer.point(selection.range().start).1;
+                    let (line, column) = self.buffer.point(selection.range().start);
+                    let column = visual_column(self.buffer.line(line), column, tab);
                     (selection.range(), " ".repeat(tab - column % tab))
                 })
                 .collect();
@@ -202,7 +202,7 @@ impl CodeEditor {
             .into_iter()
             .filter_map(|line| {
                 let start = self.buffer.line_range(line).start;
-                let cut = self.buffer.indent(line).min(tab);
+                let cut = outdent_bytes(self.buffer.line(line), tab);
                 (cut > 0).then(|| (start..start + cut, String::new()))
             })
             .collect();
@@ -374,7 +374,13 @@ impl CodeEditor {
             return;
         }
         self.set_selections(chosen, cx);
-        self.scroll.scroll_to_item(self.primary_row(), ScrollStrategy::Center);
+        let range = self.primary().range();
+        // A range shows by its last character's glyph, which a wrap or a note can set apart from its caret.
+        let row = match range.is_empty() {
+            true => self.row_of(range.end, cx),
+            false => self.glyph_row(self.buffer.previous(range.end), cx),
+        };
+        self.scroll.scroll_to_item(row, ScrollStrategy::Center);
         self.reveal_x = true;
     }
 
@@ -397,4 +403,29 @@ impl CodeEditor {
         let text = self.buffer.text();
         text.is_char_boundary(range.start) && text.is_char_boundary(range.end)
     }
+}
+
+/// The visual column of `column` characters on `line`, with tab stops.
+fn visual_column(line: &str, column: usize, tab: usize) -> usize {
+    line.chars().take(column).fold(0, |column, ch| if ch == '\t' { column + tab - column % tab } else { column + 1 })
+}
+
+/// How many bytes one outdent removes from `line`: up to one tab stop of leading whitespace.
+fn outdent_bytes(line: &str, tab: usize) -> usize {
+    let mut column = 0;
+    let mut bytes = 0;
+    for ch in line.chars() {
+        match ch {
+            ' ' if column < tab => {
+                column += 1;
+                bytes += 1;
+            }
+            '\t' if column < tab => {
+                column += tab - column % tab;
+                bytes += 1;
+            }
+            _ => break,
+        }
+    }
+    bytes
 }

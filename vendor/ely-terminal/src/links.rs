@@ -1,7 +1,7 @@
+use std::{ops::Range, sync::LazyLock};
+
 use gpui::SharedString;
 use regex::Regex;
-use std::ops::Range;
-use std::sync::LazyLock;
 
 /// What a link in terminal text points at.
 #[derive(Clone, Debug, PartialEq, Eq)]

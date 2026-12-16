@@ -1,29 +1,16 @@
-use super::decor::Blame;
-use super::decor::GitMark;
-use super::state::CodeEditor;
-use super::state::LineNumbers;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::primitives::Severity;
-use crate::theme::ActiveTheme;
-use crate::theme::IconSize;
-use gpui::AnyElement;
-use gpui::Context;
-use gpui::Hsla;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::MouseButton;
-use gpui::ParentElement;
-use gpui::Pixels;
-use gpui::SharedString;
-use gpui::Styled;
-use gpui::Transformation;
-use gpui::div;
-use gpui::prelude::*;
-use gpui::px;
-use gpui::radians;
-use gpui::svg;
-use std::f32::consts::FRAC_PI_2;
+use gpui::{AnyElement, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, SharedString, Styled, div, prelude::*};
+
+use super::{
+    decor::{Blame, GitMark},
+    state::{CodeEditor, LineNumbers},
+};
+use crate::{
+    primitives::{Disclosure, Icon, Severity},
+    theme::{ActiveTheme, IconSize},
+};
+
+/// Widest author name the attribution column keeps, in character cells.
+const BLAME_MAX_AUTHOR: usize = 24;
 
 /// What a gutter cell shows beside a row.
 pub(crate) enum Cell {
@@ -33,29 +20,21 @@ pub(crate) enum Cell {
     Blank,
 }
 
-/// Widest author name the attribution column keeps, in character cells.
-const BLAME_MAX_AUTHOR: usize = 24;
-/// The fold control's glyph box, on the same 12 px scale as every other icon.
-const FOLD_ICON: f32 = 12.;
-
 impl CodeEditor {
-    /// Columns the gutter spans: attribution, one space, the numbers and the fold control.
+    /// Columns the gutter spans: attribution when shown, the breakpoint slot, the number, the fold chevron and the git bar.
     pub(crate) fn gutter_columns(&self) -> usize {
-        let digits = self.digits();
-        let chevron = usize::from(!self.frame.folds.is_empty());
         let blame = self.blame_columns();
         if blame > 0 {
-            // Attribution, one space, the number, one space and a three-cell fold slot: the
-            // shared icon leaves half a character of air on each side.
-            return blame + 1 + digits + 1 + chevron * 3;
+            let digits = self.digits();
+            let chevron = if self.frame.folds.is_empty() { 0 } else { 2 };
+            return blame + 1 + digits + 1 + chevron;
         }
-        let breakpoint = if self.options.read_only { 0 } else { 2 };
-        let chevron = chevron * 3;
-        let numbers = match self.options.numbers {
-            LineNumbers::Hidden => 0,
-            _ => digits,
+        let base = match self.options.numbers {
+            LineNumbers::Hidden => 5,
+            _ => self.digits() + 6,
         };
-        breakpoint + numbers + chevron + 1
+        let hidden_breakpoint = if self.options.read_only { 2 } else { 0 };
+        base.saturating_sub(hidden_breakpoint)
     }
 
     /// Columns attribution takes: the longest author, one space and the date; none without blame.
@@ -65,7 +44,7 @@ impl CodeEditor {
             return 0;
         }
         let date = self.blame_date_columns();
-        author + usize::from(date > 0) + date
+        author + if date > 0 { 1 + date } else { 0 }
     }
 
     /// Cells the author column holds: the longest actual name, so names are never clipped short.
@@ -136,16 +115,20 @@ impl CodeEditor {
         })
     }
 
+    /// The owner's bar on a line: the first span reaching it.
+    pub(crate) fn bar(&self, line: usize) -> Option<Hsla> {
+        let range = self.buffer.line_range(line);
+        (self.marks.bars.iter()).find(|(span, _)| span.start <= range.end && range.start <= span.end).map(|(_, color)| *color)
+    }
+
     /// The gutter cell for a row.
     pub(crate) fn gutter(&self, cell: Cell, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let colors = theme.colors.clone();
         let advance = self.frame.advance;
         let digits = self.digits();
-        let code_font = self.code_font(cx);
+        let blame_columns = self.blame_columns();
         let frame = || div().flex_none().h_full().flex().items_center().justify_center();
-        // List items are laid out while the list's own text style is active, so every cell names
-        // the code font instead of inheriting whatever the list was measured with.
         let base = div()
             .id(("gutter", row))
             .flex_none()
@@ -153,56 +136,47 @@ impl CodeEditor {
             .h_full()
             .flex()
             .items_center()
-            .bg(colors.sunken)
-            .font_family(code_font.family)
-            .font_weight(code_font.weight)
-            .text_size(self.metrics.size)
             .text_color(colors.fg_subtle);
         let line = match cell {
             Cell::Line(line) => line,
             Cell::Removed => {
-                return base
-                    .bg(colors.danger.opacity(0.08))
-                    .child(frame().w(advance * 2.0))
+                let mut removed = base.bg(colors.danger.opacity(0.08));
+                if blame_columns > 0 {
+                    removed = removed.child(div().flex_none().w(advance * (blame_columns + 1) as f32));
+                } else if !self.options.read_only {
+                    removed = removed.child(frame().w(advance * 2.0));
+                }
+                return removed
                     .child(div().w(advance * digits.max(1) as f32).text_right().text_color(colors.danger).child("−"))
                     .into_any_element();
             }
             Cell::Blank => return base.into_any_element(),
         };
         let current = self.buffer.line_of(self.primary().head) == line;
-        let breakpoint = self.marks.breakpoints.contains(&line);
         let opens = self.frame.folds.iter().any(|(header, _)| *header == line);
         let folded = self.folded.contains(&line);
+        let chevron = opens.then(|| Disclosure::new(("fold", line), !folded).into_any_element());
         let entity = cx.entity();
         let toggle = entity.clone();
-        let git = self.git_color(line, cx);
+        let git = self.git_color(line, cx).or_else(|| self.bar(line));
         let number = self.number(line);
-        let chevron_size = px(FOLD_ICON);
-        let chevron = opens.then(|| {
-            svg()
-                .data(IconName::ChevronRight.svg())
-                .size(chevron_size)
-                .flex_none()
-                .text_color(colors.fg_subtle)
-                .when(!folded, |chevron| chevron.with_transformation(Transformation::rotate(radians(FRAC_PI_2))))
-                .into_any_element()
-        });
-        let fold_slot = |width: Pixels| {
-            let slot = frame().id(("chevron", line)).w(width).justify_center();
-            let slot = slot.children(chevron);
-            if opens {
-                slot.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    window.prevent_default();
-                    toggle.update(cx, |editor, cx| editor.toggle_fold(line, cx));
+        let shown = number.clone();
+        let fold_slot = move |width: Pixels| {
+            frame()
+                .id(("chevron", line))
+                .w(width)
+                .when(opens, |slot| {
+                    slot.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        window.prevent_default();
+                        toggle.update(cx, |editor, cx| editor.toggle_fold(line, cx));
+                    })
                 })
-            } else {
-                slot
-            }
+                .children(chevron)
         };
-        if self.blame_columns() > 0 {
+        if blame_columns > 0 {
             let author_columns = self.blame_author_columns();
             let date_columns = self.blame_date_columns();
-            let blame_width = advance * (author_columns + date_columns + usize::from(date_columns > 0)) as f32;
+            let blame_width = advance * blame_columns as f32;
             let label = self.blame_label(line);
             let author = div()
                 .flex_none()
@@ -211,7 +185,7 @@ impl CodeEditor {
                 .whitespace_nowrap()
                 .text_color(colors.fg_subtle)
                 .children(label.map(|blame| fit_cells(&blame.author, author_columns)));
-            let date = date_columns.gt(&0).then(|| {
+            let date = (date_columns > 0).then(|| {
                 div()
                     .flex_none()
                     .h_full()
@@ -221,34 +195,36 @@ impl CodeEditor {
                     .text_color(colors.fg_subtle)
                     .children(label.and_then(|blame| blame.date.as_ref()).map(|date| fit_cells(date, date_columns)))
             });
-            return base
-                .child(
+            let attribution = div()
+                .flex_none()
+                .h_full()
+                .w(blame_width)
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .child(author)
+                .children((date_columns > 0).then(|| div().flex_none().w(advance)))
+                .children(date);
+            let mut gutter = base.child(attribution).child(div().flex_none().w(advance));
+            if digits > 0 {
+                gutter = gutter.child(
                     div()
-                        .flex_none()
-                        .h_full()
-                        .w(blame_width)
-                        .flex()
-                        .items_center()
-                        .overflow_hidden()
-                        .child(author)
-                        .child(div().flex_none().w(advance))
-                        .children(date),
-                )
-                .child(div().flex_none().w(advance))
-                .child(
-                    div()
+                        .debug_selector(move || format!("editor-number-{row}-{shown}"))
                         .flex_none()
                         .w(advance * digits as f32)
                         .text_right()
                         .whitespace_nowrap()
                         .when(current, |number| number.text_color(colors.fg))
                         .child(number),
-                )
+                );
+            }
+            return gutter
                 .child(div().flex_none().w(advance))
-                .children((!self.frame.folds.is_empty()).then(|| fold_slot(advance * 3.0)))
+                .children((!self.frame.folds.is_empty()).then(|| fold_slot(advance * 2.0)))
                 .child(div().flex_none().w_0p5().h_full().when_some(git, |bar, color| bar.bg(color)))
                 .into_any_element();
         }
+        let breakpoint = self.marks.breakpoints.contains(&line);
         let slot = match (breakpoint, self.worst(line)) {
             (true, _) => div().size(advance * 1.1).rounded_full().bg(colors.danger).into_any_element(),
             (false, Some(severity)) => Icon::new(severity.icon()).size(IconSize::Xs).color(severity.color(&colors)).into_any_element(),
@@ -268,19 +244,20 @@ impl CodeEditor {
                     .child(slot),
             );
         }
-        if digits > 0 {
-            gutter = gutter.child(
-                div()
-                    .w(advance * digits as f32)
-                    .text_right()
-                    // Snapped to device pixels, the box can run short.
-                    .whitespace_nowrap()
-                    .when(current, |number| number.text_color(colors.fg))
-                    .child(number),
-            );
-        }
         gutter
-            .children((!self.frame.folds.is_empty()).then(|| fold_slot(advance * 3.0)))
+            .when(digits > 0, |gutter| {
+                gutter.child(
+                    div()
+                        .debug_selector(move || format!("editor-number-{row}-{shown}"))
+                        .w(advance * digits as f32)
+                        .text_right()
+                        // Snapped to device pixels, the box can run short.
+                        .whitespace_nowrap()
+                        .when(current, |number| number.text_color(colors.fg))
+                        .child(number),
+                )
+            })
+            .child(fold_slot(advance * 2.0))
             .child(div().flex_none().w_0p5().h_full().when_some(git, |bar, color| bar.bg(color)))
             .into_any_element()
     }

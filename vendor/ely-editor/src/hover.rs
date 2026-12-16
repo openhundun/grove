@@ -1,27 +1,12 @@
+use std::{ops::Range, rc::Rc};
+
+use gpui::{App, ElementId, HighlightStyle, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div};
+
 use super::syntax;
-use crate::primitives::Icon;
-use crate::primitives::Severity;
-use crate::theme::ActiveTheme;
-use crate::theme::Elevation;
-use crate::theme::IconSize;
-use crate::theme::Palette;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use gpui::App;
-use gpui::ElementId;
-use gpui::HighlightStyle;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::StyledText;
-use gpui::Window;
-use gpui::div;
-use std::ops::Range;
-use std::rc::Rc;
+use crate::{
+    primitives::{Icon, Severity},
+    theme::{ActiveTheme, Elevation, IconSize, Palette, Radius, TextSize},
+};
 
 type OnPress = Rc<dyn Fn(&mut Window, &mut App)>;
 

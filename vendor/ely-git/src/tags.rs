@@ -1,24 +1,14 @@
-use super::refs::Entry;
-use super::refs::OnName;
-use super::refs::Pick;
-use super::refs::Run;
-use super::refs::action;
-use super::refs::listed;
-use crate::i18n;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::TextSize;
-use gpui::AnyElement;
-use gpui::App;
-use gpui::ElementId;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
 use std::rc::Rc;
+
+use gpui::{AnyElement, App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+
+use super::refs::{Entry, OnName, Pick, Run, action, listed};
+use crate::{
+    i18n,
+    primitives::IconName,
+    theme::{ActiveTheme, TextSize},
+    typography::SelectableText,
+};
 
 type OnStash = Rc<dyn Fn(usize, StashAction, &mut Window, &mut App)>;
 type OnAt = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -87,7 +77,7 @@ impl RenderOnce for TagList {
                     (self.id.clone(), format!("tag-{}", tag.name)).into(),
                     Entry {
                         icon: IconName::Tag,
-                        name: div().text_color(colors.fg).child(tag.name.clone()).into_any_element(),
+                        name: div().text_color(colors.fg).child(SelectableText::new("tag-name", tag.name.clone())).into_any_element(),
                         detail: tag.message.clone().unwrap_or_default(),
                         trailing: vec![short.into(), tag.when.clone()],
                         actions: Vec::new(),
@@ -216,7 +206,11 @@ impl RenderOnce for StashList {
                     (self.id.clone(), format!("stash-{ix}")).into(),
                     Entry {
                         icon: IconName::Archive,
-                        name: div().font_family(theme.mono_family.clone()).text_color(colors.fg).child(name).into_any_element(),
+                        name: div()
+                            .font_family(theme.mono_family.clone())
+                            .text_color(colors.fg)
+                            .child(SelectableText::new("stash-name", name))
+                            .into_any_element(),
                         detail,
                         trailing: vec![stash.when.clone()],
                         actions,

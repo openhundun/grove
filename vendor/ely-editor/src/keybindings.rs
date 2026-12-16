@@ -1,30 +1,15 @@
-use crate::data_display::Badge;
-use crate::data_display::Tone;
-use crate::forms::HotkeyInput;
-use crate::navigation::fuzzy;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::primitives::Tooltip;
-use crate::theme::ActiveTheme;
-use crate::theme::IconSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::KbdCombo;
-use gpui::App;
-use gpui::ElementId;
-use gpui::FontWeight;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::Keystroke;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
 use std::rc::Rc;
+
+use gpui::{App, ElementId, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*};
+
+use crate::{
+    data_display::{Badge, Tone},
+    forms::HotkeyInput,
+    navigation::fuzzy,
+    primitives::{Icon, IconName, Tooltip},
+    theme::{ActiveTheme, IconSize, Radius, TextSize},
+    typography::KbdCombo,
+};
 
 /// Where a binding comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

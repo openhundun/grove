@@ -1,23 +1,11 @@
+use crate::{
+    i18n,
+    theme::{ActiveTheme, TextSize},
+};
+use gpui::{AppContext, Context, Entity, Focusable, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div, px};
+
 use super::super::CommitInput;
-use crate::forms::Checkbox;
-use crate::forms::TextInput;
-use crate::i18n;
-use crate::theme::ActiveTheme;
-use crate::theme::TextSize;
-use gpui::AppContext;
-use gpui::Context;
-use gpui::Entity;
-use gpui::Focusable;
-use gpui::IntoElement;
-use gpui::Modifiers;
-use gpui::ParentElement;
-use gpui::Render;
-use gpui::Styled;
-use gpui::TestAppContext;
-use gpui::VisualTestContext;
-use gpui::Window;
-use gpui::div;
-use gpui::px;
+use crate::forms::{Checkbox, TextInput};
 
 struct Form {
     width: f32,

@@ -1,39 +1,22 @@
-use super::keys;
-use super::keys::Event as KeyEvent;
-use super::links::Target;
-use super::links::links;
-use super::mouse;
-use super::view::Terminal;
-use super::view::TerminalEvent;
-use alacritty_terminal::grid::Scroll;
-use alacritty_terminal::index::Column;
-use alacritty_terminal::index::Line;
-use alacritty_terminal::index::Point as Cell;
-use alacritty_terminal::index::Side;
-use alacritty_terminal::selection::Selection;
-use alacritty_terminal::selection::SelectionType;
-use alacritty_terminal::term::TermMode;
-use gpui::App;
-use gpui::Bounds;
-use gpui::ClipboardItem;
-use gpui::Context;
-use gpui::EntityInputHandler;
-use gpui::InteractiveElement;
-use gpui::KeyBinding;
-use gpui::KeyDownEvent;
-use gpui::KeyUpEvent;
-use gpui::ModifiersChangedEvent;
-use gpui::MouseButton;
-use gpui::MouseDownEvent;
-use gpui::MouseMoveEvent;
-use gpui::MouseUpEvent;
-use gpui::Pixels;
-use gpui::Point;
-use gpui::ScrollEvent;
-use gpui::UTF16Selection;
-use gpui::Window;
-use gpui::actions;
 use std::ops::Range;
+
+use alacritty_terminal::{
+    grid::Scroll,
+    index::{Column, Line, Point as Cell, Side},
+    selection::{Selection, SelectionType},
+    term::{Term, TermMode},
+};
+use gpui::{
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, InteractiveElement, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, NoAction, Pixels, Point, ScrollEvent, UTF16Selection, Window, actions,
+};
+
+use super::{
+    keys,
+    links::Target,
+    mouse, search,
+    view::{Terminal, TerminalEvent},
+};
 
 actions!(
     ely_terminal,
@@ -60,10 +43,11 @@ actions!(
 
 pub(crate) const CONTEXT: &str = "ElyTerminal";
 
-/// Tab and Shift-Tab go to the program here, ahead of focus moves; the rest are the app's own.
+/// Tab and Shift-Tab reach the program as keys here, ahead of focus moves; the rest are the app's own.
 ///
 /// The key choices follow Ghostty on macOS: Cmd-T opens another session, Cmd-W closes this one,
-/// Ctrl-Tab switches sessions, and Cmd-Home/End/Page Up/Page Down scroll the scrollback.
+/// Ctrl-Tab switches sessions, Cmd-Home/End/Page Up/Page Down scroll the scrollback, and
+/// Cmd-=/-/0 steps or resets the font size.
 ///
 /// Platforms: macOS, Windows, Linux.
 pub fn bind_keys(cx: &mut App) {
@@ -75,8 +59,9 @@ pub fn bind_keys(cx: &mut App) {
     };
     let (new, close) = if cfg!(target_os = "macos") { ("cmd-t", "cmd-w") } else { ("ctrl-shift-t", "ctrl-shift-w") };
     let mut keys = vec![
-        KeyBinding::new("tab", SendTab, context),
-        KeyBinding::new("shift-tab", SendBackTab, context),
+        // NoAction out-ranks the focus moves, so the key listener encodes Tab with its repeats.
+        KeyBinding::new("tab", NoAction, context),
+        KeyBinding::new("shift-tab", NoAction, context),
         KeyBinding::new(copy, Copy, context),
         KeyBinding::new(paste, Paste, context),
         KeyBinding::new(clear, Clear, context),
@@ -114,8 +99,8 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub(crate) fn listen<E: InteractiveElement>(root: E, cx: &mut Context<Terminal>) -> E {
-    root.on_action(cx.listener(|terminal, _: &SendTab, _, cx| terminal.input(b"\t".to_vec(), cx)))
-        .on_action(cx.listener(|terminal, _: &SendBackTab, _, cx| terminal.input(b"\x1b[Z".to_vec(), cx)))
+    root.on_action(cx.listener(|terminal, _: &SendTab, _, cx| terminal.tab(false, cx)))
+        .on_action(cx.listener(|terminal, _: &SendBackTab, _, cx| terminal.tab(true, cx)))
         .on_action(cx.listener(|terminal, _: &Copy, _, cx| terminal.copy(cx)))
         .on_action(cx.listener(|terminal, _: &Paste, _, cx| terminal.paste(cx)))
         .on_action(cx.listener(|terminal, _: &Clear, _, cx| terminal.clear(cx)))
@@ -140,6 +125,10 @@ pub(crate) fn listen<E: InteractiveElement>(root: E, cx: &mut Context<Terminal>)
         .on_mouse_up(MouseButton::Left, cx.listener(Terminal::release))
         .on_mouse_up(MouseButton::Middle, cx.listener(Terminal::release))
         .on_mouse_up(MouseButton::Right, cx.listener(Terminal::release))
+        // A press the program took ends where the pointer lets go, in the grid or not.
+        .on_mouse_up_out(MouseButton::Left, cx.listener(Terminal::release))
+        .on_mouse_up_out(MouseButton::Middle, cx.listener(Terminal::release))
+        .on_mouse_up_out(MouseButton::Right, cx.listener(Terminal::release))
         .on_scroll(cx.listener(Terminal::wheel))
         .on_modifiers_changed(cx.listener(|terminal, event: &ModifiersChangedEvent, _, cx| {
             if !event.modifiers.platform && terminal.hovered.take().is_some() {
@@ -153,16 +142,18 @@ impl Terminal {
     pub(crate) fn input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         {
             let mut term = self.term.lock();
-            term.scroll_display(Scroll::Bottom);
+            let bottom = |term: &mut Term<_>| term.scroll_display(Scroll::Bottom);
+            search::scroll_view(&mut self.search, &mut term, bottom);
             term.selection = None;
         }
+        self.hovered = None;
         self.write(bytes);
         cx.notify();
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        // Cmd 加翻页键在终端里滚动回看, 与常见终端应用一致.
-        if event.keystroke.modifiers.platform && !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+        // Cmd with a paging key scrolls the scrollback on macOS, as Ghostty does.
+        if cfg!(target_os = "macos") && event.keystroke.modifiers.platform && !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
             let scroll = match event.keystroke.key.as_str() {
                 "up" => Some(Scroll::Top),
                 "down" => Some(Scroll::Bottom),
@@ -177,16 +168,24 @@ impl Terminal {
             }
         }
         let mode = *self.term.lock().mode();
-        let event_type = if event.is_held { KeyEvent::Repeat } else { KeyEvent::Press };
-        if let Some(bytes) = keys::bytes(&event.keystroke, mode, event_type) {
+        let kind = if event.is_held { keys::Event::Repeat } else { keys::Event::Press };
+        if let Some(bytes) = keys::bytes(&event.keystroke, mode, kind) {
             self.input(bytes, cx);
             cx.stop_propagation();
         }
     }
 
+    /// Tab or Shift-Tab, for an app that binds them to these actions.
+    fn tab(&mut self, shift: bool, cx: &mut Context<Self>) {
+        let mode = *self.term.lock().mode();
+        if let Some(bytes) = tab_bytes(shift, mode) {
+            self.input(bytes, cx);
+        }
+    }
+
     fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let mode = *self.term.lock().mode();
-        if let Some(bytes) = keys::bytes(&event.keystroke, mode, KeyEvent::Release) {
+        if let Some(bytes) = keys::bytes(&event.keystroke, mode, keys::Event::Release) {
             self.send(bytes);
             cx.stop_propagation();
         }
@@ -225,23 +224,11 @@ impl Terminal {
 
     /// The link a row shows at `column`: its columns and target.
     pub(crate) fn link_at(&self, row: usize, column: usize) -> Option<(usize, Range<usize>, Target)> {
-        let cells = self.shown.rows.get(row)?.cells();
-        let text = cells.concat();
-        let column_of = |byte: usize| {
-            let mut from = 0;
-            cells
-                .iter()
-                .position(|cell| {
-                    let past = from >= byte;
-                    from += cell.len();
-                    past
-                })
-                .unwrap_or(cells.len())
-        };
-        links(&text).into_iter().find_map(|(bytes, target)| {
-            let (start, end) = (column_of(bytes.start), column_of(bytes.end));
-            (start..end).contains(&column).then_some((row, start..end, target))
-        })
+        if let Some(link) = self.shown.explicit_links.iter().find(|link| link.row == row && link.columns.contains(&column)) {
+            return Some((row, link.columns.clone(), link.target.clone()));
+        }
+        let (columns, target) = self.shown.automatic_link_at(row, column)?;
+        Some((row, columns, target))
     }
 
     /// The cell a mouse report names: its column and its row in the grid.
@@ -250,11 +237,12 @@ impl Terminal {
         (cell.column.0, row)
     }
 
-    /// Reports this grid gaining or losing focus to a program that asked with DECSET 1004.
-    pub(crate) fn report_focus(&mut self, entered: bool) {
+    /// Notes the grid's focus; a change reaches a program that asked with DECSET 1004.
+    pub(crate) fn report_focus(&mut self, focused: bool) {
+        let was = std::mem::replace(&mut self.focused, focused);
         let mode = *self.term.lock().mode();
-        if mode.contains(TermMode::FOCUS_IN_OUT) {
-            self.send(if entered { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
+        if let Some(report) = focus_report(was, focused, mode) {
+            self.send(report.to_vec());
         }
     }
 
@@ -272,11 +260,12 @@ impl Terminal {
             return;
         }
         let mode = *self.term.lock().mode();
-        // A program that takes the pointer hears the press; Shift asks for local selection instead,
-        // as Ghostty's macOS default does.
+        // A program that takes the pointer hears the press; Shift selects locally instead.
         if mouse::reporting(mode) && !event.modifiers.shift {
             if let Some(report) = mouse::press(event.button, &event.modifiers, cell.column.0, row, mode) {
-                self.mouse_captured = true;
+                if !self.captured.contains(&event.button) {
+                    self.captured.push(event.button);
+                }
                 self.term.lock().selection = None;
                 self.send(report);
             }
@@ -295,25 +284,30 @@ impl Terminal {
         cx.notify();
     }
 
-    fn release(&mut self, event: &MouseUpEvent, _: &mut Window, _cx: &mut Context<Self>) {
-        if !self.mouse_captured {
+    fn release(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        let Some(held) = self.captured.iter().position(|button| *button == event.button) else {
             if event.button == MouseButton::Left {
                 self.selecting = false;
             }
             return;
-        }
+        };
+        self.captured.remove(held);
         let (column, row) = self.address(event.position);
         let mode = *self.term.lock().mode();
         if let Some(report) = mouse::release(event.button, &event.modifiers, column, row, mode) {
             self.send(report);
         }
-        self.mouse_captured = false;
     }
 
     fn moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (row, cell, side) = self.cell_at(event.position);
         let mode = *self.term.lock().mode();
-        if self.mouse_captured || (mouse::reporting(mode) && !event.modifiers.shift) {
+        // A drag reports only a button the program took; a press made elsewhere is not its.
+        let reported = match event.pressed_button {
+            Some(button) => self.captured.contains(&button),
+            None => mouse::reporting(mode) && !event.modifiers.shift,
+        };
+        if reported {
             if let Some(report) = mouse::drag(event.pressed_button, &event.modifiers, cell.column.0, row, mode) {
                 self.send(report);
             }
@@ -365,6 +359,18 @@ impl Terminal {
     }
 }
 
+/// A bound Tab or Shift-Tab as the key listener would encode it, so the kitty protocol hears it as a key.
+fn tab_bytes(shift: bool, mode: TermMode) -> Option<Vec<u8>> {
+    let keystroke = Keystroke { modifiers: Modifiers { shift, ..Modifiers::default() }, key: "tab".into(), key_char: None };
+    keys::bytes(&keystroke, mode, keys::Event::Press)
+}
+
+/// What a program hears as the grid's focus turns `focused`: a report on a change, when it asked with DECSET 1004.
+fn focus_report(was: bool, focused: bool, mode: TermMode) -> Option<&'static [u8]> {
+    let report: &'static [u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
+    (was != focused && mode.contains(TermMode::FOCUS_IN_OUT)).then_some(report)
+}
+
 impl EntityInputHandler for Terminal {
     /// Option is Alt in the terminal, so its combinations are key input, not characters the IME
     /// should translate: with Option held the input context must not see printable keys. A grid
@@ -401,5 +407,30 @@ impl EntityInputHandler for Terminal {
 
     fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alacritty_terminal::term::TermMode;
+
+    use super::{focus_report, tab_bytes};
+
+    #[test]
+    fn a_bound_tab_follows_the_negotiated_protocol() {
+        assert_eq!(tab_bytes(false, TermMode::empty()), Some(b"\t".to_vec()));
+        assert_eq!(tab_bytes(true, TermMode::empty()), Some(b"\x1b[Z".to_vec()));
+        let all = TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC;
+        assert_eq!(tab_bytes(false, all), Some(b"\x1b[9u".to_vec()));
+        assert_eq!(tab_bytes(true, all), Some(b"\x1b[9;2u".to_vec()));
+    }
+
+    #[test]
+    fn focus_reports_arrival_and_departure() {
+        let asked = TermMode::FOCUS_IN_OUT;
+        assert_eq!(focus_report(false, true, asked), Some(b"\x1b[I".as_slice()));
+        assert_eq!(focus_report(true, false, asked), Some(b"\x1b[O".as_slice()));
+        assert_eq!(focus_report(true, true, asked), None, "no change, no report");
+        assert_eq!(focus_report(false, true, TermMode::empty()), None, "only a program that asked hears it");
     }
 }

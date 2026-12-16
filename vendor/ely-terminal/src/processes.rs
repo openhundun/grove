@@ -1,24 +1,13 @@
-use crate::buttons::Button;
-use crate::buttons::ButtonVariant;
-use crate::tables::Cell;
-use crate::tables::Column;
-use crate::tables::DataTable;
-use crate::tables::Row;
-use crate::tables::SortKey;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::TextSize;
-use crate::typography::format;
-use gpui::App;
-use gpui::ElementId;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
 use std::rc::Rc;
+
+use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+
+use crate::{
+    buttons::{Button, ButtonVariant},
+    tables::{Cell, Column, DataTable, Row, SortKey},
+    theme::{ActiveTheme, ControlSize, TextSize},
+    typography::format,
+};
 
 /// A running process: its id, name and owner, and what it takes.
 #[derive(Clone, Debug, PartialEq)]

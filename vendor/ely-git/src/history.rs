@@ -1,25 +1,13 @@
-use super::badges::DiffStat;
-use super::commits::Commit;
-use crate::primitives::FocusRing;
-use crate::theme::ActiveTheme;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::Ellipsis;
-use gpui::App;
-use gpui::ElementId;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::Role;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
-use gpui::uniform_list;
 use std::rc::Rc;
+
+use gpui::{App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, uniform_list};
+
+use super::{badges::DiffStat, commits::Commit};
+use crate::{
+    primitives::FocusRing,
+    theme::{ActiveTheme, Radius, TextSize},
+    typography::Ellipsis,
+};
 
 type OnPick = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 /// A commit with lines added and removed, if counted.

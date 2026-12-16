@@ -1,25 +1,12 @@
-use crate::buttons::Button;
-use crate::buttons::ButtonVariant;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::primitives::Severity;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::IconSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use gpui::App;
-use gpui::ElementId;
-use gpui::FontWeight;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use std::ops::Range;
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
+
+use gpui::{App, ElementId, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+
+use crate::{
+    buttons::{Button, ButtonVariant},
+    primitives::{Icon, IconName, Severity},
+    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
+};
 
 /// A problem in a span of code: squiggled under it and marked in the gutter.
 #[derive(Clone, Debug, PartialEq)]

@@ -1,23 +1,15 @@
-use alacritty_terminal::event::Event;
-use alacritty_terminal::event::EventListener;
-use alacritty_terminal::event::WindowSize;
-use alacritty_terminal::event_loop::EventLoop;
-use alacritty_terminal::event_loop::Notifier;
-use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::Config;
-use alacritty_terminal::term::Term;
-use alacritty_terminal::term::test::TermSize;
-use alacritty_terminal::tty::Options;
-use alacritty_terminal::tty::Shell;
-use alacritty_terminal::tty::{self};
-use futures::channel::mpsc::UnboundedReceiver;
-use futures::channel::mpsc::UnboundedSender;
-use futures::channel::mpsc::unbounded;
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+
+use alacritty_terminal::{
+    event::{Event, EventListener, WindowSize},
+    event_loop::{EventLoop, Notifier},
+    sync::FairMutex,
+    term::{Config, Term, test::TermSize},
+    tty::{self, Options, Shell},
+};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 #[cfg(unix)]
 use std::fs::File;
-use std::path::PathBuf;
-use std::sync::Arc;
 
 /// Hands a terminal's events to its view.
 #[derive(Clone)]
@@ -49,11 +41,13 @@ pub(crate) struct Session {
     pub term: Arc<FairMutex<Term<Listener>>>,
     pub pty: Option<Notifier>,
     pub events: UnboundedReceiver<Event>,
+    /// The program's process id, when one runs.
+    pub child: Option<u32>,
     #[cfg(unix)]
     pub process: Option<Process>,
 }
 
-/// Keep an owned master descriptor: the event loop can close its copy without reusing ours.
+/// Keeps an owned master descriptor: the event loop can close its copy without reusing ours.
 #[cfg(unix)]
 pub(crate) struct Process {
     pub child_pid: u32,
@@ -67,8 +61,8 @@ impl Process {
     }
 }
 
-/// The grid a program gets: the kitty keyboard protocol is negotiated per program, so it
-/// stays out of the way of a shell that never asks for it.
+/// The grid a program gets: the kitty keyboard protocol is negotiated per program, so it stays
+/// out of the way of a shell that never asks for it.
 fn config() -> Config {
     Config { kitty_keyboard: true, ..Config::default() }
 }
@@ -81,6 +75,7 @@ pub(crate) fn detached(size: TermSize) -> Session {
         term: Arc::new(FairMutex::new(term)),
         pty: None,
         events,
+        child: None,
         #[cfg(unix)]
         process: None,
     }
@@ -112,6 +107,12 @@ pub(crate) fn spawn(launch: &Launch, size: TermSize, cell: (u16, u16)) -> anyhow
     let pty = tty::new(&options, window_size(&size, cell), 0)?;
     #[cfg(unix)]
     let process = Process { child_pid: pty.child().id(), master: pty.file().try_clone()? };
+    #[cfg(unix)]
+    let child = Some(process.child_pid);
+    #[cfg(windows)]
+    let child = pty.child_watcher().pid().map(std::num::NonZeroU32::get);
+    #[cfg(not(any(unix, windows)))]
+    let child = None;
     let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
     let pty = Notifier(event_loop.channel());
     event_loop.spawn();
@@ -120,6 +121,7 @@ pub(crate) fn spawn(launch: &Launch, size: TermSize, cell: (u16, u16)) -> anyhow
         term,
         pty: Some(pty),
         events,
+        child,
         #[cfg(unix)]
         process: Some(process),
     })
@@ -144,8 +146,9 @@ pub(crate) fn window_size(size: &TermSize, cell: (u16, u16)) -> WindowSize {
 
 #[cfg(test)]
 mod sizes {
-    use super::window_size;
     use alacritty_terminal::term::test::TermSize;
+
+    use super::window_size;
 
     #[test]
     fn more_cells_than_a_pty_holds_cap_at_its_most() {
@@ -158,10 +161,10 @@ mod sizes {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::*;
-    use alacritty_terminal::index::Column;
-    use alacritty_terminal::index::Line;
+    use alacritty_terminal::index::{Column, Line};
     use futures::StreamExt;
+
+    use super::*;
 
     #[test]
     fn a_folder_that_cannot_be_entered_stops_the_start() {

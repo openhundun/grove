@@ -4,13 +4,17 @@ use crate::DiffScrollHandle;
 use crate::DiffViewer;
 use crate::LineKind;
 use crate::Stretch;
+use crate::hunk_rows;
 use crate::theme::Theme;
+use crate::visible_lines;
 use gpui::Context;
 use gpui::FontWeight;
+use gpui::InteractiveElement;
 use gpui::IntoElement;
 use gpui::ParentElement;
 use gpui::Pixels;
 use gpui::Render;
+use gpui::ScrollStrategy;
 use gpui::Styled;
 use gpui::TestAppContext;
 use gpui::VisualTestContext;
@@ -18,6 +22,7 @@ use gpui::Window;
 use gpui::div;
 use gpui::point;
 use gpui::px;
+use std::cell::Cell;
 use std::rc::Rc;
 
 struct ScrollingDiff {
@@ -346,4 +351,100 @@ fn inline_context_recollapses_across_layouts_and_reuses_source_preparation(cx: &
     });
     draw(cx);
     assert_eq!(view.read_with(cx, |view, _| view.prepares.get()), 2);
+}
+
+struct ChromedDiff {
+    stretches: Rc<Vec<Stretch>>,
+    scroll: DiffScrollHandle,
+    layout: DiffLayout,
+    next: Rc<Cell<usize>>,
+}
+
+impl Render for ChromedDiff {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.next.set(0);
+        let next = self.next.clone();
+        div().w(px(480.0)).h(px(240.0)).child(
+            DiffViewer::from_stretches("chrome-test", "file.rs", self.stretches.clone())
+                .headless()
+                .layout(self.layout)
+                .track_scroll(&self.scroll)
+                .scrollbars(move |_, _, _| {
+                    let index = next.get();
+                    next.set(index + 1);
+                    div()
+                        .debug_selector(move || format!("diff-scrollbar-{index}"))
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .w(px(4.0))
+                        .h_full()
+                        .into_any_element()
+                }),
+        )
+    }
+}
+
+#[gpui::test]
+fn custom_scrollbars_draw_inside_each_actual_viewport(cx: &mut TestAppContext) {
+    cx.update(Theme::init);
+    let (view, cx) = cx.add_window_view(|_, _| ChromedDiff {
+        stretches: lines(20, false),
+        scroll: DiffScrollHandle::default(),
+        layout: DiffLayout::Unified,
+        next: Rc::new(Cell::new(0)),
+    });
+    draw(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.next.get()), 1);
+    assert!(cx.debug_bounds("diff-scrollbar-0").is_some());
+    assert!(cx.debug_bounds("diff-scrollbar-1").is_none());
+    view.update(cx, |view, cx| {
+        view.layout = DiffLayout::Split;
+        cx.notify();
+    });
+    draw(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.next.get()), 2);
+    let left = cx.debug_bounds("diff-scrollbar-0").expect("left scrollbar draws");
+    let right = cx.debug_bounds("diff-scrollbar-1").expect("right scrollbar draws");
+    assert!(left.right() < right.left());
+}
+
+#[gpui::test]
+fn hunk_and_visible_line_rows_scroll_both_split_panes(cx: &mut TestAppContext) {
+    cx.update(Theme::init);
+    let old = (1..=200).map(|number| format!("line {number}\n")).collect::<String>();
+    let new = (1..=200)
+        .map(|number| if number % 10 == 0 { format!("changed {number}\n") } else { format!("line {number}\n") })
+        .collect::<String>();
+    let stretches = Rc::new(crate::diff(&old, &new, 2));
+    let targets = hunk_rows(&stretches, DiffLayout::Split, &[], true);
+    assert!(targets.len() > 2);
+    let hunk_row = *targets.last().expect("a last hunk");
+    let find_row = visible_lines(&stretches, DiffLayout::Split, &[], true)
+        .into_iter()
+        .find(|line| line.text == "changed 200")
+        .expect("the last changed line is visible")
+        .row;
+    let (view, cx) = cx.add_window_view(|_, _| ScrollingDiff {
+        stretches: stretches.clone(),
+        scroll: DiffScrollHandle::default(),
+        layout: DiffLayout::Split,
+        font_size: 10.0,
+        font_weight: FontWeight::BLACK,
+        line_height: 1.0,
+    });
+    draw(cx);
+    let (left, right) = view.read_with(cx, |view, _| (view.scroll.left().clone(), view.scroll.right().clone()));
+    for row in [hunk_row, find_row] {
+        left.scroll_to_item(row, ScrollStrategy::Center);
+        right.scroll_to_item(row, ScrollStrategy::Center);
+        draw(cx);
+        let left_y = left.0.borrow().base_handle.offset().y;
+        let right_y = right.0.borrow().base_handle.offset().y;
+        assert_eq!(left_y, right_y);
+        assert!(left_y < Pixels::ZERO, "row {row} scrolls into view");
+        let selector: &'static str = Box::leak(format!("diff-left-{row}").into_boxed_str());
+        let bounds = cx.debug_bounds(selector).expect("the target row draws");
+        assert_eq!(bounds.size.height, px(10.0));
+    }
 }

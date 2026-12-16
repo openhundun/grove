@@ -1,38 +1,19 @@
-use super::symbols::SymbolKind;
-use super::syntax;
-use crate::buttons::ButtonVariant;
-use crate::buttons::IconButton;
+use std::{ops::Range, rc::Rc};
+
+use gpui::{
+    AnyElement, App, ElementId, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    Window, div, prelude::*,
+};
+
+use super::{symbols::SymbolKind, syntax};
 use crate::i18n;
-use crate::navigation::fuzzy;
-use crate::navigation::marked;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::Elevation;
-use crate::theme::IconSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::Ellipsis;
-use gpui::AnyElement;
-use gpui::App;
-use gpui::ElementId;
-use gpui::FontWeight;
-use gpui::HighlightStyle;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::MouseButton;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::StyledText;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
-use std::ops::Range;
-use std::rc::Rc;
+use crate::{
+    buttons::{ButtonVariant, IconButton},
+    navigation::{fuzzy, marked},
+    primitives::{Icon, IconName},
+    theme::{ActiveTheme, ControlSize, Elevation, IconSize, Radius, TextSize},
+    typography::Ellipsis,
+};
 
 /// A completion: what it inserts, its kind, a detail such as its type, and its documentation.
 #[derive(Clone, Debug, PartialEq)]

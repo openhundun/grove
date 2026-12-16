@@ -1,45 +1,22 @@
-use super::keys::CONTEXT;
-use super::keys::listen;
-use super::layout::Row;
-use super::layout::around;
-use super::layout::hidden;
-use super::layout::rows;
-use super::state::CodeEditor;
-use super::syntax::Bracket;
-use super::syntax::brackets;
-use super::syntax::folds;
-use super::syntax::{self};
-use crate::i18n;
-use crate::theme::ActiveTheme;
-use crate::theme::TextSize;
-use gpui::AnyElement;
-use gpui::Bounds;
-use gpui::Context;
-use gpui::ElementInputHandler;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::ListHorizontalSizingBehavior;
-use gpui::MouseButton;
-use gpui::MouseDownEvent;
-use gpui::MouseMoveEvent;
-use gpui::ParentElement;
-use gpui::Pixels;
-use gpui::Render;
-use gpui::Role;
-use gpui::ScrollHandle;
-use gpui::ScrollStrategy;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::StyledText;
-use gpui::Window;
-use gpui::canvas;
-use gpui::div;
-use gpui::fill;
-use gpui::point;
-use gpui::px;
-use gpui::size;
-use gpui::uniform_list;
-use std::ops::Range;
+use std::{collections::HashMap, mem, ops::Range};
+
+use gpui::{
+    AnyElement, Bounds, Context, ElementInputHandler, FontFeatures, FontWeight, InteractiveElement, IntoElement, ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, Render, Role, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, canvas, div, fill, point, px, size, uniform_list,
+};
+
+use super::{
+    decor::ReadOnlyBanner,
+    keys::{CONTEXT, listen},
+    layout::{Row, Shown, around, hidden, rows},
+    measure::Measured,
+    state::{CodeEditor, EditorEvent},
+    syntax::{self, Bracket, brackets, folds},
+};
+use crate::{
+    i18n,
+    theme::{ActiveTheme, TextSize},
+};
 
 /// What one render worked out, for the rows the list builds after it.
 #[derive(Default)]
@@ -55,8 +32,19 @@ pub(crate) struct Frame {
     pub stamp: u64,
     /// The minimap's box, from its last paint.
     pub minimap: Bounds<Pixels>,
+    /// Whether rows wrap at the view's width rather than scrolling horizontally.
+    pub wrap: bool,
+    /// Each wrapped line's shown text and matched pair, and where its further rows start, at `wrap_key`.
+    pub wrapped: HashMap<usize, (Laid, Vec<usize>)>,
+    /// The wrap width and font `wrapped` was laid out at.
+    pub wrap_key: (Pixels, Pixels, SharedString, FontWeight),
 }
 
+/// What a line's layout rests on beyond the font: its shown text and the bold matched pair.
+pub(crate) type Laid = (SharedString, Option<(usize, usize)>);
+
+/// Lines of code a row's height holds, as leading.
+const LEADING: f32 = 1.6;
 /// Blocks the sticky header shows at most.
 const STICKY: usize = 3;
 /// Columns the minimap spans, in code characters.
@@ -105,8 +93,8 @@ impl CodeEditor {
             return None;
         }
         let rows = headers.into_iter().map(|line| {
-            let text = self.buffer.line(line).to_string();
-            let styles = self.line_colors(&text, cx);
+            let text = self.buffer.line(line);
+            let shown = Shown::new(text, Vec::new(), self.line_colors(text, cx)).with_tabs(self.options.tab);
             let jump = cx.entity();
             div()
                 .id(("sticky", line))
@@ -128,8 +116,13 @@ impl CodeEditor {
                     });
                 })
                 .child(div().flex_none().w(self.frame.advance * (self.gutter_columns() + 1) as f32))
-                .child(
-                    div().flex_1().min_w_0().overflow_hidden().child(
+                .child(match self.frame.wrap {
+                    true => div()
+                        .line_height(self.frame.line)
+                        .whitespace_nowrap()
+                        .text_color(colors.syntax.variable)
+                        .child(StyledText::new(shown.text).with_highlights(shown.styles)),
+                    false => div().flex_1().min_w_0().overflow_hidden().child(
                         div()
                             .relative()
                             .left(self.scroll_handle().offset().x)
@@ -137,9 +130,9 @@ impl CodeEditor {
                             .line_height(self.frame.line)
                             .whitespace_nowrap()
                             .text_color(colors.syntax.variable)
-                            .child(StyledText::new(text).with_highlights(styles)),
+                            .child(StyledText::new(shown.text).with_highlights(shown.styles)),
                     ),
-                )
+                })
         });
         Some(
             div()
@@ -165,11 +158,13 @@ impl CodeEditor {
             .map(|row| match row {
                 Row::Line(at) => {
                     let text = self.buffer.line(*at);
-                    self.line_colors(text, cx)
-                        .into_iter()
+                    let shown = Shown::new(text, Vec::new(), self.line_colors(text, cx)).with_tabs(self.options.tab);
+                    shown
+                        .styles
+                        .iter()
                         .filter_map(|(range, style)| {
-                            let start = text[..range.start].chars().count();
-                            let len = text[range].chars().count();
+                            let start = shown.text[..range.start].chars().count();
+                            let len = shown.text[range.clone()].chars().count();
                             style.color.map(|color| (start, len, color))
                         })
                         .collect()
@@ -252,6 +247,23 @@ impl CodeEditor {
         cx.notify();
     }
 
+    /// Changes this editor's code typography and refits its rows on the next paint.
+    pub fn set_typography(&mut self, family: SharedString, size: f32, weight: FontWeight, line_height: f32, cx: &mut Context<Self>) {
+        let size = super::state::positive(size, "font size");
+        let line_height = super::state::positive(line_height, "line height");
+        if self.options.font_family.as_ref() == Some(&family) && self.options.font_size == size && self.options.font_weight == Some(weight) && self.options.line_height == line_height {
+            return;
+        }
+        self.options.font_family = Some(family);
+        self.options.font_size = size;
+        self.options.font_weight = Some(weight);
+        self.options.line_height = line_height;
+        self.extent = None;
+        self.frame.wrapped.clear();
+        self.centered = None;
+        cx.notify();
+    }
+
     /// Fades every line but the caret's.
     pub fn set_focus_line(&mut self, on: bool, cx: &mut Context<Self>) {
         self.options.focus_line = on;
@@ -261,6 +273,17 @@ impl CodeEditor {
     /// Centers the caret's line again on the next paint, after the view moved.
     pub fn center_again(&mut self) {
         self.centered = None;
+    }
+
+    /// Wraps long lines at the view's width when on; off, they run past its edge.
+    pub fn set_soft_wrap(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.options.wrap = on;
+        cx.notify();
+    }
+
+    /// Where wrapped text stops: the rows' width less the gutter, the text's inset and a caret's room.
+    pub(crate) fn wrap_width(&self, advance: Pixels) -> Pixels {
+        self.width - advance * (self.gutter_columns() + 2) as f32
     }
 
     /// Keeps the caret's line mid-view.
@@ -275,17 +298,25 @@ impl Render for CodeEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme.colors.clone();
-        let code_font = self.code_font(cx);
-        let pixels = self.options.font_size.map(px).unwrap_or_else(|| theme.text_size(TextSize::Sm).to_pixels(window.rem_size())) * self.options.scale;
-        let mono = window.text_system().resolve_font(&code_font);
-        let advance = match window.text_system().advance(mono, pixels, 'm') {
+        let mono_family = self.options.font_family.clone().unwrap_or_else(|| theme.mono_family.clone());
+        let font_weight = self.options.font_weight.unwrap_or(FontWeight::NORMAL);
+        let leading = self.options.line_height.unwrap_or(LEADING);
+        let pixels = self
+            .options
+            .font_size
+            .map(px)
+            .unwrap_or_else(|| (theme.text_size(TextSize::Sm) * self.options.scale).to_pixels(window.rem_size()));
+        let mono = self.code_font(cx);
+        let resolved = window.text_system().resolve_font(&mono);
+        let advance = match window.text_system().advance(resolved, pixels, 'm') {
             Ok(advance) => advance.width,
             Err(error) => {
                 log::error!("code editor: no advance for the code font: {error:#}; columns guessed");
                 pixels * 0.6
             }
         };
-        let line = (pixels * self.options.line_height).round();
+        // A row keeps a pixel, so a tiny size or leading never divides by nothing.
+        let line = (pixels * leading).round().max(theme.hairline());
         let found = folds(&self.buffer);
         let hide = hidden(self.buffer.lines(), &found, &self.folded);
         let found_brackets = brackets(&self.buffer);
@@ -300,11 +331,16 @@ impl Render for CodeEditor {
             true => (self.metrics.height / 2.0 / line).ceil() as usize,
             false => 0,
         };
-        let mut shown = vec![Row::Room; self.pad];
-        shown.extend(rows(&self.buffer, &hide, &self.marks));
-        shown.extend(std::iter::repeat_n(Row::Room, self.pad));
+        let width = self.wrap_width(advance);
+        let wrap = self.options.wrap && width > Pixels::ZERO;
+        let wrap_key = (width, pixels, mono_family.clone(), font_weight);
+        let mut earlier = mem::take(&mut self.frame.wrapped);
+        if self.frame.wrap_key != wrap_key {
+            earlier.clear();
+        }
+        // The frame comes first: a line's styles read its brackets and matched pair.
         self.frame = Frame {
-            rows: shown,
+            rows: Vec::new(),
             folds: found,
             brackets: found_brackets,
             advance,
@@ -313,13 +349,38 @@ impl Render for CodeEditor {
             occurrences,
             stamp: self.buffer.stamp(),
             minimap,
+            wrap,
+            wrapped: HashMap::new(),
+            wrap_key,
         };
+        let mut wrapped = HashMap::new();
+        let mut shown = vec![Row::Room; self.pad];
+        shown.extend(rows(&self.buffer, &hide, &self.marks, |line| {
+            if !wrap {
+                return Vec::new();
+            }
+            let range = self.row_range(line);
+            let pair = matched.filter(|(open, close)| range.contains(open) || range.contains(close));
+            let laid = (Shown::new(self.row_text(line), self.notes(line, cx), Vec::new()).with_tabs(self.options.tab).text, pair);
+            let starts = match earlier.remove(&line) {
+                Some((was, starts)) if was == laid => starts,
+                _ => {
+                    let shown = Shown::new(self.row_text(line), self.notes(line, cx), self.styles(line, cx)).with_tabs(self.options.tab);
+                    Measured::new(&shown, mono_family.clone(), pixels, font_weight, advance, window).wraps(width)
+                }
+            };
+            wrapped.insert(line, (laid, starts.clone()));
+            starts
+        }));
+        shown.extend(std::iter::repeat_n(Row::Room, self.pad));
+        self.frame.rows = shown;
+        self.frame.wrapped = wrapped;
         self.metrics.advance = advance;
         self.metrics.line = line;
         self.metrics.size = pixels;
         self.measure_extent(window, cx);
         // Typewriter: the caret's row centers as it moves.
-        let centered = (self.primary_row(), self.metrics.height, line);
+        let centered = (self.primary_row(cx), self.metrics.height, line);
         if self.options.typewriter && self.centered != Some(centered) {
             self.scroll.scroll_to_item_strict(centered.0, ScrollStrategy::Center);
             self.centered = Some(centered);
@@ -332,14 +393,26 @@ impl Render for CodeEditor {
             cx.processor(|editor, range: Range<usize>, window, cx| range.map(|ix| editor.row(ix, window, cx)).collect()),
         )
         .track_scroll(&self.scroll)
-        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .pb(if line * count as f32 > self.metrics.height || self.content_width() > self.scroll_handle().bounds().size.width {
-            line.max(px(16.0))
-        } else {
-            Pixels::ZERO
-        })
         .size_full();
+        let overflow = line * count as f32 > self.metrics.height || (!wrap && self.content_width() > self.scroll_handle().bounds().size.width);
+        let padding = match overflow {
+            true => line.max(px(16.0)),
+            false => Pixels::ZERO,
+        };
+        let list = match wrap {
+            true => list.pb(padding),
+            false => list.with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained).pb(padding),
+        };
         let (top, focus, input) = (cx.entity(), self.focus.clone(), cx.entity());
+        let unlock = cx.entity();
+        let banner = (self.options.read_only && self.options.read_only_notice).then(|| {
+            ReadOnlyBanner::new(("read-only", cx.entity_id().as_u64()), "This file is read-only.").action("Make editable", move |_, cx| {
+                unlock.update(cx, |editor, cx| {
+                    editor.set_read_only(false, cx);
+                    cx.emit(EditorEvent::Unlock);
+                })
+            })
+        });
         let body = div()
             .relative()
             .flex_1()
@@ -352,6 +425,13 @@ impl Render for CodeEditor {
                         // The list's text style, so its wheel line.
                         let wheel = window.line_height();
                         let resized = top.update(cx, |editor, cx| {
+                            // A new width wraps again.
+                            if editor.width != bounds.size.width {
+                                editor.width = bounds.size.width;
+                                if editor.options.wrap {
+                                    cx.notify();
+                                }
+                            }
                             editor.metrics.wheel = wheel;
                             editor.metrics.top = bounds.origin.y;
                             let resized = editor.metrics.height != bounds.size.height;
@@ -384,13 +464,14 @@ impl Render for CodeEditor {
             .flex_col()
             .overflow_hidden()
             .bg(colors.surface)
-            .font_family(code_font.family)
-            .font_weight(code_font.weight)
+            .font_family(mono_family)
             .text_size(pixels)
-            .line_height(line)
+            .font_weight(font_weight)
+            .font_features(FontFeatures::disable_ligatures())
             .text_color(colors.fg)
             .on_mouse_up(MouseButton::Left, cx.listener(|editor, _, _, _| editor.dragging = false))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|editor, _, _, _| editor.dragging = false))
+            .children(banner)
             .child(div().relative().flex_1().min_h_0().flex().child(body).children(self.options.minimap.then(|| self.minimap_view(cx))))
             .child(
                 canvas(

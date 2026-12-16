@@ -1,30 +1,14 @@
-use crate::buttons::Button;
-use crate::buttons::ButtonVariant;
-use crate::buttons::IconButton;
-use crate::buttons::ToggleButton;
-use crate::buttons::ToggleItem;
-use crate::forms::Input;
-use crate::forms::TextInput;
+use std::{ops::Range, rc::Rc};
+
+use gpui::{App, ElementId, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::*};
+
 use crate::i18n;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::Elevation;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use gpui::App;
-use gpui::ElementId;
-use gpui::Entity;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
-use std::ops::Range;
-use std::rc::Rc;
+use crate::{
+    buttons::{Button, ButtonVariant, IconButton, ToggleButton, ToggleItem},
+    forms::{Input, TextInput},
+    primitives::IconName,
+    theme::{ActiveTheme, ControlSize, Elevation, Radius, TextSize},
+};
 
 /// How a search matches: case exactly, whole words only, the query as a regular expression.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -243,7 +227,13 @@ impl RenderOnce for FindWidget {
                             !showing,
                         )
                     }))
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.find).size(ControlSize::Sm)))
+                    .child(
+                        div()
+                            .debug_selector(|| "find-query-field".into())
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.find).size(ControlSize::Sm)),
+                    )
                     .when(self.on_options.is_some(), |row| {
                         row.child(toggle("case", IconName::CaseSensitive, i18n::text(cx, "find.case", &[]), options.case, |next, on| next.case = on))
                             .child(toggle("word", IconName::WholeWord, i18n::text(cx, "find.word", &[]), options.word, |next, on| next.word = on))
@@ -269,8 +259,8 @@ impl RenderOnce for FindWidget {
             .children(self.replace.as_ref().map(|field| {
                 let (one, all) = (self.on_replace.clone(), self.on_replace.clone());
                 row()
-                    .when(self.on_toggle_replace.is_some(), |row| row.pl(theme.control_height(ControlSize::Sm)))
-                    .child(div().flex_1().min_w_0().child(Input::new(field).size(ControlSize::Sm)))
+                    .when(self.on_toggle_replace.is_some(), |row| row.child(div().flex_shrink_0().w(theme.control_height(ControlSize::Sm))))
+                    .child(div().debug_selector(|| "find-replace-field".into()).flex_1().min_w_0().child(Input::new(field).size(ControlSize::Sm)))
                     .child(
                         Button::new((self.id.clone(), "replace"), i18n::text(cx, "find.replace", &[]))
                             .variant(ButtonVariant::Ghost)

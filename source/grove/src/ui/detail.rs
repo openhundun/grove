@@ -156,7 +156,7 @@ impl Grove {
                     };
                     let text = editor.read(cx).text().to_string();
                     match find_all(&text, &query, FindOptions::default()) {
-                        Ok(found) => matches = found.into_iter().map(|range| FindMatch { row: None, pane: None, range }).collect(),
+                        Ok(found) => matches = found.into_iter().map(FindMatch::Preview).collect(),
                         Err(message) => error = Some(message),
                     }
                 }
@@ -179,7 +179,7 @@ impl Grove {
                         match find_all(&line.text, &query, FindOptions::default()) {
                             Ok(found) => {
                                 for range in found {
-                                    matches.push(FindMatch { row: Some(line.row), pane: line.pane, range });
+                                    matches.push(FindMatch::Diff { row: line.row, side: line.side, line: line.line, range });
                                 }
                             }
                             Err(message) => {
@@ -237,16 +237,22 @@ impl Grove {
                     .matches
                     .iter()
                     .enumerate()
-                    .map(|(index, hit)| {
-                        let color = if index == current { rgba(0xff9f0a88) } else { rgba(0xffd60a55) };
-                        (hit.range.clone(), color.into())
+                    .filter_map(|(index, hit)| match hit {
+                        FindMatch::Preview(range) => {
+                            let color = if index == current { rgba(0xff9f0a88) } else { rgba(0xffd60a55) };
+                            Some((range.clone(), color.into()))
+                        }
+                        FindMatch::Diff { .. } => None,
                     })
                     .collect();
                 let line = self
                     .find
                     .matches
                     .get(current)
-                    .map(|hit| text[..hit.range.start].bytes().filter(|byte| *byte == b'\n').count())
+                    .and_then(|hit| match hit {
+                        FindMatch::Preview(range) => Some(text[..range.start].bytes().filter(|byte| *byte == b'\n').count()),
+                        FindMatch::Diff { .. } => None,
+                    })
                     .unwrap_or(0);
                 let has_match = !self.find.matches.is_empty();
                 editor.update(cx, |editor, cx| {
@@ -257,7 +263,10 @@ impl Grove {
                 });
             }
             FindTarget::Diff => {
-                if let Some(row) = self.find.matches.get(self.find.current).and_then(|hit| hit.row) {
+                if let Some(row) = self.find.matches.get(self.find.current).and_then(|hit| match hit {
+                    FindMatch::Diff { row, .. } => Some(*row),
+                    FindMatch::Preview(_) => None,
+                }) {
                     self.scroll_diff_to_row(row);
                 }
             }
@@ -287,7 +296,10 @@ impl Grove {
             .matches
             .iter()
             .enumerate()
-            .filter_map(|(index, hit)| hit.row.map(|row| FindSpan { row, pane: hit.pane, range: hit.range.clone(), current: index == self.find.current }))
+            .filter_map(|(index, hit)| match hit {
+                FindMatch::Diff { side, line, range, .. } => Some(FindSpan { side: *side, line: *line, range: range.clone(), current: index == self.find.current }),
+                FindMatch::Preview(_) => None,
+            })
             .collect()
     }
 

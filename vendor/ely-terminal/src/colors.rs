@@ -1,10 +1,9 @@
-use crate::theme::Palette;
-use gpui::Hsla;
-use gpui::Rgba;
 use std::ops::Index;
-use vte::ansi::Color;
-use vte::ansi::NamedColor;
-use vte::ansi::Rgb;
+
+use gpui::{Hsla, Rgba};
+use vte::ansi::{Color, NamedColor, Rgb};
+
+use crate::theme::Palette;
 
 /// What a terminal paints with: the theme's sixteen colors, its text and its ground.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,10 +85,10 @@ fn hsla(spec: Rgb) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use alacritty_terminal::term::color::Colors;
-    use gpui::black;
-    use gpui::white;
+    use gpui::{black, white};
+
+    use super::*;
 
     fn ink() -> Ink {
         let mut ansi = [black(); 16];

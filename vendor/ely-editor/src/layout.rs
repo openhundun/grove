@@ -1,9 +1,8 @@
-use super::buffer::Buffer;
-use super::state::Marks;
-use gpui::HighlightStyle;
-use gpui::SharedString;
-use std::collections::BTreeSet;
-use std::ops::Range;
+use std::{collections::BTreeSet, ops::Range};
+
+use gpui::{HighlightStyle, SharedString};
+
+use super::{buffer::Buffer, state::Marks};
 
 /// Rows an inline chat takes below its line.
 pub(crate) const CHAT_ROWS: usize = 3;
@@ -12,6 +11,8 @@ pub(crate) const CHAT_ROWS: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Row {
     Line(usize),
+    /// More of a wrapped line: the line, then the shown column it starts at.
+    Wrap(usize, usize),
     /// A code lens, by its place among the lenses.
     Lens(usize),
     /// A removed line of a diff hunk: the hunk, then the line within it.
@@ -35,8 +36,8 @@ pub(crate) fn hidden(lines: usize, folds: &[(usize, usize)], folded: &BTreeSet<u
     out
 }
 
-/// The rows in order: lenses and removed lines above their line, ghost lines and the chat below it, nothing a fold hides.
-pub(crate) fn rows(buffer: &Buffer, hidden: &[bool], marks: &Marks) -> Vec<Row> {
+/// The rows in order: lenses and removed lines above their line, its wrapped rest, ghost lines and the chat below it, nothing a fold hides.
+pub(crate) fn rows(buffer: &Buffer, hidden: &[bool], marks: &Marks, mut wraps: impl FnMut(usize) -> Vec<usize>) -> Vec<Row> {
     let ghost = marks.ghost.as_ref().map(|ghost| {
         let extra = ghost.text.split('\n').count() - 1;
         (buffer.line_of(ghost.offset), extra)
@@ -48,6 +49,7 @@ pub(crate) fn rows(buffer: &Buffer, hidden: &[bool], marks: &Marks) -> Vec<Row> 
             out.extend((0..hunk.removed.len()).map(|at| Row::Removed(ix, at)));
         }
         out.push(Row::Line(line));
+        out.extend(wraps(line).into_iter().map(|start| Row::Wrap(line, start)));
         if let Some((at, extra)) = ghost
             && at == line
         {
@@ -158,14 +160,15 @@ impl Shown {
     }
 
     /// Where a caret at column `column` of `line` draws, in columns; it sits before a note set in at it.
-    fn noted_column(&self, line: &str, column: usize) -> usize {
-        let byte = line.char_indices().nth(column).map_or(line.len(), |(at, _)| at);
-        column + self.inserts.iter().filter(|(place, ..)| *place < byte).map(|(.., chars)| chars).sum::<usize>()
-    }
-
     pub(crate) fn column(&self, line: &str, column: usize) -> usize {
         let column = self.noted_column(line, column);
         column + self.tabs.iter().filter(|(at, _)| *at < column).map(|(_, extra)| extra).sum::<usize>()
+    }
+
+    /// Where a caret at column `column` of `line` draws before tabs expand, notes included.
+    fn noted_column(&self, line: &str, column: usize) -> usize {
+        let byte = line.char_indices().nth(column).map_or(line.len(), |(at, _)| at);
+        column + self.inserts.iter().filter(|(place, ..)| *place < byte).map(|(.., chars)| chars).sum::<usize>()
     }
 
     /// The column of the line under drawn column `shown`, skipping notes.
@@ -194,14 +197,37 @@ impl Shown {
         }
         column.min(line.chars().count())
     }
+
+    /// Where the character at column `column` of `line` draws, in columns; it sits after a note set in at it.
+    pub(crate) fn glyph(&self, line: &str, column: usize) -> usize {
+        let byte = line.char_indices().nth(column).map_or(line.len(), |(at, _)| at);
+        let column = column + self.inserts.iter().filter(|(place, ..)| *place <= byte).map(|(.., chars)| chars).sum::<usize>();
+        column + self.tabs.iter().filter(|(at, _)| *at < column).map(|(_, extra)| extra).sum::<usize>()
+    }
+
+    /// The column of the line under drawn `shown` whose caret draws in `start..=last`, past a note the row opens inside; none when notes fill the row.
+    pub(crate) fn caret(&self, line: &str, (start, last): (usize, usize), shown: usize) -> Option<usize> {
+        let from = self.back(line, shown);
+        let next = (from..=line.chars().count()).find_map(|column| {
+            let drawn = self.column(line, column);
+            (drawn >= start).then_some((column, drawn))
+        });
+        if let Some((column, drawn)) = next
+            && drawn <= last
+        {
+            return Some(column);
+        }
+        (0..=from).rev().find(|&column| {
+            let drawn = self.column(line, column);
+            drawn >= start && drawn <= last
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decor::CodeLens;
-    use crate::decor::DiffHunk;
-    use crate::decor::GhostText;
+    use crate::decor::{CodeLens, DiffHunk, GhostText};
 
     #[test]
     fn rows_skip_folds_and_add_what_lies_around_lines() {
@@ -213,9 +239,19 @@ mod tests {
             ..Marks::default()
         };
         let hide = hidden(5, &[(0, 2)], &BTreeSet::from([0]));
+        let wraps = |line: usize| if line == 3 { vec![1, 2] } else { Vec::new() };
         assert_eq!(
-            rows(&buffer, &hide, &marks),
-            [Row::Line(0), Row::Ghost(1), Row::Lens(0), Row::Line(3), Row::Removed(0, 0), Row::Line(4)]
+            rows(&buffer, &hide, &marks, wraps),
+            [
+                Row::Line(0),
+                Row::Ghost(1),
+                Row::Lens(0),
+                Row::Line(3),
+                Row::Wrap(3, 1),
+                Row::Wrap(3, 2),
+                Row::Removed(0, 0),
+                Row::Line(4)
+            ]
         );
         assert_eq!(around(&[(0, 4), (1, 2)], 2, 3), [0, 1]);
     }
@@ -228,6 +264,74 @@ mod tests {
         let ranges: Vec<_> = runs.iter().map(|(range, _)| range.clone()).collect();
         assert_eq!(ranges, [0..2, 2..4, 4..6]);
         assert_eq!(runs[1].1.color, Some(blue), "the later span wins where both lie");
+    }
+
+    #[test]
+    fn tabs_expand_to_the_configured_stops() {
+        let shown = Shown::new("a\tb\tc", Vec::new(), Vec::new()).with_tabs(4);
+        assert_eq!(shown.text.as_ref(), "a   b   c");
+        let shown = Shown::new("\tx", Vec::new(), Vec::new()).with_tabs(2);
+        assert_eq!(shown.text.as_ref(), "  x");
+        let shown = Shown::new("no tabs", Vec::new(), Vec::new()).with_tabs(4);
+        assert_eq!(shown.text.as_ref(), "no tabs");
+    }
+
+    #[test]
+    fn tab_stops_map_columns_glyphs_carets_and_back() {
+        let line = "a\tb";
+        let shown = Shown::new(line, Vec::new(), Vec::new()).with_tabs(4);
+        assert_eq!(shown.text.as_ref(), "a   b");
+        let columns: Vec<_> = (0..=3).map(|at| shown.column(line, at)).collect();
+        assert_eq!(columns, [0, 1, 4, 5]);
+        let glyphs: Vec<_> = (0..=3).map(|at| shown.glyph(line, at)).collect();
+        assert_eq!(glyphs, [0, 1, 4, 5]);
+        assert_eq!(shown.back(line, 0), 0);
+        assert_eq!(shown.back(line, 1), 1, "before the tab");
+        assert_eq!(shown.back(line, 2), 1, "left half of the tab");
+        assert_eq!(shown.back(line, 3), 2, "right half of the tab");
+        assert_eq!(shown.back(line, 4), 2, "after the tab");
+        assert_eq!(shown.back(line, 5), 3, "line end");
+        assert_eq!(shown.caret(line, (4, 5), 4), Some(2));
+        assert_eq!(shown.caret(line, (4, 5), 5), Some(3));
+        assert_eq!(shown.caret(line, (2, 3), 2), None, "a row inside the tab holds no caret");
+    }
+
+    #[test]
+    fn a_row_ending_inside_a_tab_keeps_its_last_caret() {
+        let line = "abcd\tword";
+        let shown = Shown::new(line, Vec::new(), Vec::new()).with_tabs(4);
+        assert_eq!(shown.caret(line, (0, 7), 7), Some(4));
+    }
+
+    #[test]
+    fn tab_expansion_remaps_styles_after_tabs() {
+        let color = gpui::hsla(0.0, 1.0, 0.5, 1.0);
+        let style = HighlightStyle { color: Some(color), ..HighlightStyle::default() };
+        let shown = Shown::new("a\tb", Vec::new(), vec![(2..3, style)]).with_tabs(4);
+        assert_eq!(shown.text.as_ref(), "a   b");
+        assert_eq!(shown.styles.len(), 1);
+        assert_eq!(shown.styles[0].0, 4..5);
+        assert_eq!(shown.styles[0].1.color, Some(color));
+        let shown = Shown::new("a\tb", Vec::new(), vec![(1..2, style)]).with_tabs(4);
+        assert_eq!(shown.styles[0].0, 1..4);
+    }
+
+    #[test]
+    fn notes_before_and_after_tabs_keep_their_columns() {
+        let style = HighlightStyle::default();
+        let line = "a\tb";
+        let notes = vec![(3, "R".into(), style), (0, "L".into(), style)];
+        let shown = Shown::new(line, notes, Vec::new()).with_tabs(4);
+        assert_eq!(shown.text.as_ref(), "La  bR");
+        let columns: Vec<_> = (0..=3).map(|at| shown.column(line, at)).collect();
+        assert_eq!(columns, [0, 2, 4, 5]);
+        let glyphs: Vec<_> = (0..=3).map(|at| shown.glyph(line, at)).collect();
+        assert_eq!(glyphs, [1, 2, 4, 6]);
+        assert_eq!(shown.back(line, 2), 1);
+        assert_eq!(shown.back(line, 3), 2);
+        assert_eq!(shown.back(line, 4), 2);
+        assert_eq!(shown.back(line, 5), 3);
+        assert_eq!(shown.back(line, 6), 3);
     }
 
     #[test]

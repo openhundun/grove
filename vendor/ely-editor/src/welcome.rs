@@ -1,38 +1,18 @@
-use crate::buttons::ButtonVariant;
-use crate::buttons::IconButton;
-use crate::forms::Checkbox;
-use crate::i18n;
-use crate::navigation::Group;
-use crate::navigation::Palette;
-use crate::navigation::Row;
-use crate::navigation::fuzzy;
-use crate::navigation::marked;
-use crate::navigation::query_field;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::IconSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::Ellipsis;
-use crate::typography::KbdCombo;
-use gpui::AnyElement;
-use gpui::App;
-use gpui::ElementId;
-use gpui::FontWeight;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::MouseButton;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
 use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*,
+};
+
+use crate::{
+    buttons::{ButtonVariant, IconButton},
+    forms::Checkbox,
+    i18n,
+    navigation::{Group, Palette, Row, fuzzy, marked, query_field},
+    primitives::{Icon, IconName},
+    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
+    typography::{Ellipsis, KbdCombo},
+};
 
 /// A project opened before: its name, where it lives, its branch, when it was last opened, and whether it is pinned.
 #[derive(Clone, Debug, PartialEq)]

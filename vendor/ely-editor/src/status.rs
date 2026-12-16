@@ -1,20 +1,13 @@
-use crate::motion::Spinner;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::shell::StatusBarItem;
-use crate::theme::ActiveTheme;
-use crate::theme::IconSize;
-use crate::theme::TextSize;
-use gpui::App;
-use gpui::ElementId;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
 use std::rc::Rc;
+
+use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+
+use crate::{
+    motion::Spinner,
+    primitives::{Icon, IconName},
+    shell::StatusBarItem,
+    theme::{ActiveTheme, IconSize, TextSize},
+};
 
 type OnPress = Rc<dyn Fn(&mut Window, &mut App)>;
 

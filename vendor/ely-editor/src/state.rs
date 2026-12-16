@@ -1,40 +1,19 @@
-use super::anchors;
-use super::buffer::Buffer;
-use super::cursor::Selection;
-use super::cursor::merged;
-use super::decor::Blame;
-use super::decor::CodeLens;
-use super::decor::Diagnostic;
-use super::decor::DiffHunk;
-use super::decor::GhostText;
-use super::decor::GitMark;
-use super::decor::InlayHint;
-use super::measure::Extent;
-use super::view::Frame;
-use crate::forms::History;
-use crate::forms::InputEvent;
-use crate::forms::TextInput;
-use crate::theme::ActiveTheme;
-use crate::theme::Theme;
-use gpui::App;
-use gpui::AppContext as _;
-use gpui::Context;
-use gpui::EventEmitter;
-use gpui::FocusHandle;
-use gpui::Focusable;
-use gpui::Font;
-use gpui::FontFeatures;
-use gpui::FontWeight;
-use gpui::Pixels;
-use gpui::SharedString;
-use gpui::Subscription;
-use gpui::Task;
-use gpui::UniformListScrollHandle;
-use gpui::Window;
-use gpui::font;
-use std::collections::BTreeSet;
-use std::ops::Range;
-use std::time::Duration;
+use std::{collections::BTreeSet, ops::Range, time::Duration};
+
+use gpui::{App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, FontFeatures, FontWeight, Pixels, SharedString, Subscription, Task, UniformListScrollHandle, Window};
+
+use super::{
+    anchors,
+    buffer::Buffer,
+    cursor::{Selection, merged},
+    decor::{Blame, CodeLens, Diagnostic, DiffHunk, GhostText, GitMark, InlayHint},
+    measure::Extent,
+    view::Frame,
+};
+use crate::{
+    forms::{History, InputEvent, TextInput},
+    theme::{ActiveTheme, Theme},
+};
 
 /// How the gutter numbers lines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,16 +50,14 @@ pub enum EditorEvent {
     Asked(SharedString),
     /// The inline chat closed.
     ChatClosed,
+    /// The read-only banner's action.
+    Unlock,
 }
 
 /// The editor's look and manners.
 #[derive(Clone, Debug)]
 pub(crate) struct Options {
     pub language: SharedString,
-    pub font_family: Option<SharedString>,
-    pub font_size: Option<f32>,
-    pub font_weight: FontWeight,
-    pub line_height: f32,
     pub numbers: LineNumbers,
     pub cursor: CursorShape,
     pub show_caret: bool,
@@ -91,14 +68,26 @@ pub(crate) struct Options {
     pub minimap: bool,
     pub sticky: bool,
     pub read_only: bool,
+    /// Whether a read-only editor shows the read-only banner above the code.
+    pub read_only_notice: bool,
     pub tab: usize,
     pub highlighter: Option<super::prose::LineHighlighter>,
     /// Text size against the theme's.
     pub scale: f32,
+    /// The code family; otherwise the theme's monospace family.
+    pub font_family: Option<SharedString>,
+    /// The code size in pixels; otherwise the theme's small text size times `scale`.
+    pub font_size: Option<f32>,
+    /// The base code weight; otherwise normal.
+    pub font_weight: Option<FontWeight>,
+    /// Row height as a multiple of the text size; otherwise the theme's leading.
+    pub line_height: Option<f32>,
     /// Lines but the caret's fade.
     pub focus_line: bool,
     /// The caret's line stays mid-view.
     pub typewriter: bool,
+    /// Long lines go on in further rows at the view's width.
+    pub wrap: bool,
 }
 
 /// What the owner lays over the code.
@@ -111,6 +100,8 @@ pub(crate) struct Marks {
     pub ghost: Option<GhostText>,
     pub hunks: Vec<DiffHunk>,
     pub git: Vec<(usize, GitMark)>,
+    /// Spans whose lines the owner marks in the gutter's bar, as a find marks its matches.
+    pub bars: Vec<(Range<usize>, gpui::Hsla)>,
     pub breakpoints: BTreeSet<usize>,
     /// A line's attribution for a read-only preview gutter; empty hides the blame column.
     pub blame: Vec<Option<Blame>>,
@@ -146,9 +137,8 @@ pub struct Metrics {
 }
 
 const BLINK: Duration = Duration::from_millis(530);
-const LEADING: f32 = 1.6;
 
-/// Unwrapped code to read and edit, with a fixed gutter and shared two-axis scrolling.
+/// Code to read and edit: syntax colors, many cursors, folds, a gutter, a minimap, and what tools lay over it.
 ///
 /// ```
 /// use ely_editor::{CodeEditor, CursorShape, LineNumbers};
@@ -192,6 +182,8 @@ pub struct CodeEditor {
     focused: bool,
     pub(crate) chat_field: gpui::Entity<TextInput>,
     pub(crate) frame: Frame,
+    /// The rows' width when last painted, gutter included.
+    pub(crate) width: Pixels,
     blink_epoch: u64,
     _blink: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -256,10 +248,6 @@ impl CodeEditor {
             folded: BTreeSet::new(),
             options: Options {
                 language: "Plain text".into(),
-                font_family: None,
-                font_size: None,
-                font_weight: FontWeight::NORMAL,
-                line_height: LEADING,
                 numbers: LineNumbers::Absolute,
                 cursor: CursorShape::Line,
                 show_caret: true,
@@ -270,11 +258,17 @@ impl CodeEditor {
                 minimap: false,
                 sticky: false,
                 read_only: false,
+                read_only_notice: true,
                 tab: 4,
                 highlighter: None,
                 scale: 1.0,
+                font_family: None,
+                font_size: None,
+                font_weight: None,
+                line_height: None,
                 focus_line: false,
                 typewriter: false,
+                wrap: false,
             },
             marks: Marks::default(),
             marked: None,
@@ -289,6 +283,7 @@ impl CodeEditor {
             focused: false,
             chat_field,
             frame: Frame::default(),
+            width: Pixels::ZERO,
             blink_epoch: 0,
             _blink: None,
             _subscriptions: subscriptions,
@@ -299,65 +294,6 @@ impl CodeEditor {
     pub fn language(mut self, name: impl Into<SharedString>) -> Self {
         self.options.language = name.into();
         self
-    }
-
-    /// This editor's code font, leaving the global theme unchanged; otherwise the theme's mono font.
-    pub fn font_family(mut self, family: impl Into<SharedString>) -> Self {
-        self.options.font_family = Some(family.into());
-        self
-    }
-
-    /// Code text size in pixels; otherwise the theme's small text size.
-    pub fn font_size(mut self, size: f32) -> Self {
-        self.options.font_size = Some(size);
-        self
-    }
-
-    /// The base code weight; semantic bold and italic highlights still override it.
-    pub fn font_weight(mut self, weight: FontWeight) -> Self {
-        self.options.font_weight = weight;
-        self
-    }
-
-    /// Row height as a multiple of the code text size; defaults to 1.6.
-    pub fn line_height(mut self, multiplier: f32) -> Self {
-        self.options.line_height = multiplier;
-        self
-    }
-
-    /// Changes only this editor's code font, leaving the global theme unchanged.
-    pub fn set_font_family(&mut self, family: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let family = family.into();
-        if self.options.font_family.as_ref() == Some(&family) {
-            return;
-        }
-        self.options.font_family = Some(family);
-        self.extent = None;
-        self.centered = None;
-        cx.notify();
-    }
-
-    /// Recomputes this editor's font metrics on the next paint without changing text or selections.
-    pub fn set_typography(&mut self, family: SharedString, size: f32, weight: FontWeight, line_height: f32, cx: &mut Context<Self>) {
-        if self.options.font_family.as_ref() == Some(&family) && self.options.font_size == Some(size) && self.options.font_weight == weight && self.options.line_height == line_height {
-            return;
-        }
-        self.options.font_family = Some(family);
-        self.options.font_size = Some(size);
-        self.options.font_weight = weight;
-        self.options.line_height = line_height;
-        self.extent = None;
-        self.centered = None;
-        cx.notify();
-    }
-
-    pub(crate) fn code_font(&self, cx: &App) -> Font {
-        Font {
-            weight: self.options.font_weight,
-            // Code reads column by column; ligatures would blur characters that differ.
-            features: FontFeatures::disable_ligatures(),
-            ..font(self.options.font_family.clone().unwrap_or_else(|| cx.theme().mono_family.clone()))
-        }
     }
 
     /// How the gutter numbers lines, from the first unless set.
@@ -424,11 +360,54 @@ impl CodeEditor {
         self
     }
 
-    /// Spaces a Tab inserts and an indent guide spans.
+    /// Whether a read-only editor shows the read-only banner and its unlock button; shown by default.
+    pub fn read_only_notice(mut self, shown: bool) -> Self {
+        self.options.read_only_notice = shown;
+        self
+    }
+
+    /// Column width of a tab stop (`1..=256`; panics at 0, logs an error and keeps the previous size above 256): controls literal tab expansion, spaces inserted by Tab, and indent-guide spacing.
     pub fn tab_size(mut self, size: usize) -> Self {
         assert!(size > 0, "a tab spans at least one column");
+        if size > 256 {
+            log::error!("code editor: a tab of {size} columns is wider than 256; it stays {}", self.options.tab);
+            return self;
+        }
         self.options.tab = size;
         self
+    }
+
+    /// The code family; otherwise the theme's monospace family.
+    pub fn font_family(mut self, family: impl Into<SharedString>) -> Self {
+        self.options.font_family = Some(family.into());
+        self
+    }
+
+    /// The code size in pixels; otherwise the theme's small text size times `scale`.
+    pub fn font_size(mut self, size: f32) -> Self {
+        self.options.font_size = positive(size, "font size");
+        self
+    }
+
+    /// The base code weight, retaining syntax highlights.
+    pub fn font_weight(mut self, weight: FontWeight) -> Self {
+        self.options.font_weight = Some(weight);
+        self
+    }
+
+    /// Row height as a multiple of the text size; otherwise the theme's leading.
+    pub fn line_height(mut self, multiplier: f32) -> Self {
+        self.options.line_height = positive(multiplier, "line height");
+        self
+    }
+
+    /// The code family and weight the editor draws with.
+    pub(crate) fn code_font(&self, cx: &App) -> gpui::Font {
+        let family = self.options.font_family.clone().unwrap_or_else(|| cx.theme().mono_family.clone());
+        let mut code = gpui::font(family);
+        code.weight = self.options.font_weight.unwrap_or(FontWeight::NORMAL);
+        code.features = FontFeatures::disable_ligatures();
+        code
     }
 
     /// The whole text.
@@ -517,6 +496,17 @@ impl CodeEditor {
             return;
         }
         self.marks.backgrounds = ranges;
+        cx.notify();
+    }
+
+    /// Bars in the gutter beside the lines of these spans, where git marks none; the first on a line wins. They move with edits; one that does not fit is logged and dropped.
+    pub fn set_gutter_bars(&mut self, mut bars: Vec<(Range<usize>, gpui::Hsla)>, cx: &mut Context<Self>) {
+        let text = self.buffer.text();
+        bars.retain(|(range, _)| kept(anchors::fits(text, range), "a gutter bar"));
+        if self.marks.bars == bars {
+            return;
+        }
+        self.marks.bars = bars;
         cx.notify();
     }
 
@@ -673,4 +663,14 @@ impl CodeEditor {
     pub fn can_undo(&self) -> bool {
         self.history.can_undo()
     }
+}
+
+/// A size or multiplier a host gave, if it is above zero and its square finite; otherwise an error names it.
+pub(crate) fn positive(value: f32, what: &'static str) -> Option<f32> {
+    // A finite square keeps any size times any leading finite.
+    if value > 0.0 && (value * value).is_finite() {
+        return Some(value);
+    }
+    log::error!("code editor: {what} {value} is not above zero or is too large; the default stays");
+    None
 }

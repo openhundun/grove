@@ -1,12 +1,6 @@
-use super::buffer::Buffer;
-use super::cursor::Motion;
-use super::state::CodeEditor;
-use gpui::App;
-use gpui::Context;
-use gpui::InteractiveElement;
-use gpui::KeyBinding;
-use gpui::Window;
-use gpui::actions;
+use gpui::{App, Context, InteractiveElement, KeyBinding, Window, actions};
+
+use super::{buffer::Buffer, cursor::Motion, state::CodeEditor};
 
 actions!(
     ely_editor,

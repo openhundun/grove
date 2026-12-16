@@ -1,28 +1,13 @@
-use crate::forms::Enter;
-use crate::forms::Input;
-use crate::forms::TextInput;
-use crate::menus::Menu;
-use crate::menus::MenuItem;
-use crate::menus::OverflowMenu;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::Elevation;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use gpui::App;
-use gpui::ElementId;
-use gpui::Entity;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::KeyDownEvent;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
 use std::rc::Rc;
+
+use gpui::{App, ElementId, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+
+use crate::{
+    forms::{Enter, Input, TextInput},
+    menus::{Menu, MenuItem, OverflowMenu},
+    primitives::IconName,
+    theme::{ActiveTheme, ControlSize, Elevation, Radius, TextSize},
+};
 
 /// What a code action does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

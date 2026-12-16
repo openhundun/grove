@@ -1,42 +1,19 @@
-use super::badges::DiffStat;
-use crate::buttons::Button;
-use crate::buttons::ButtonVariant;
-use crate::data_display::Avatar;
-use crate::data_display::AvatarGroup;
-use crate::data_display::Tag;
-use crate::data_display::Tone;
-use crate::forms::Input;
-use crate::forms::TextInput;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::AvatarSize;
-use crate::theme::ControlSize;
-use crate::theme::IconSize;
-use crate::theme::Palette;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::Ellipsis;
-use crate::typography::LEADING;
-use crate::typography::format;
-use gpui::AnyElement;
-use gpui::App;
-use gpui::ElementId;
-use gpui::Entity;
-use gpui::FontWeight;
-use gpui::Hsla;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
-use gpui::relative;
 use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*,
+    relative,
+};
+
+use super::badges::DiffStat;
+use crate::{
+    buttons::{Button, ButtonVariant},
+    data_display::{Avatar, AvatarGroup, Tag, Tone},
+    forms::{Input, TextInput},
+    primitives::{Icon, IconName},
+    theme::{ActiveTheme, AvatarSize, ControlSize, IconSize, Palette, Radius, TextSize},
+    typography::{Ellipsis, LEADING, format},
+};
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 type OnBool = Rc<dyn Fn(bool, &mut Window, &mut App)>;

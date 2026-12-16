@@ -1,6 +1,9 @@
 use alacritty_terminal::term::TermMode;
 use gpui::Keystroke;
 
+/// Cmd and Option keep their macOS meanings, readline's line keys and Alt's word moves, only there.
+const MACOS: bool = cfg!(target_os = "macos");
+
 /// When a key event reaches the program: a press, a held key repeating, or a release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
@@ -12,13 +15,17 @@ pub(crate) enum Event {
 /// The bytes a key event sends to the program: the kitty keyboard protocol when the program
 /// negotiated it, xterm's legacy bytes otherwise; none when the app keeps the key or text input
 /// types it.
+///
+/// A shifted alternate needs the unshifted key. gpui reports a shifted symbol as the typed
+/// character with Shift consumed on macOS, Windows and Linux, so the symbol goes without its
+/// alternate.
 pub(crate) fn bytes(keystroke: &Keystroke, mode: TermMode, event: Event) -> Option<Vec<u8>> {
     if mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL) {
         kitty(keystroke, mode, event)
-    } else if event == Event::Press {
+    } else if event != Event::Release {
         legacy(keystroke, mode.contains(TermMode::APP_CURSOR))
     } else {
-        // A program that did not negotiate the protocol hears only presses.
+        // A program that did not negotiate the protocol hears no releases.
         None
     }
 }
@@ -26,11 +33,11 @@ pub(crate) fn bytes(keystroke: &Keystroke, mode: TermMode, event: Event) -> Opti
 /// The bytes a key sends to a grid that did not negotiate the kitty keyboard protocol.
 fn legacy(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     let held = &keystroke.modifiers;
-    // macOS 行编辑习惯: Cmd 加方向键/退格在终端里按 readline 的语义发送控制字节.
     if held.platform {
-        if held.control || held.alt {
+        if !MACOS || held.control || held.alt {
             return None;
         }
+        // Cmd with a line-editing key sends readline's control byte.
         let sent = match keystroke.key.as_str() {
             "left" => "\x01",
             "right" => "\x05",
@@ -63,9 +70,9 @@ fn legacy(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
         "tab" if held.shift => "\x1b[Z".to_string(),
         "tab" => "\t".to_string(),
         "escape" => "\x1b".to_string(),
-        // Option 在 macOS 上按 Alt 处理 (US 布局的 Ghostty 默认): 左/右方向键按单词移动.
-        "left" if held.alt && !held.control => "\x1bb".to_string(),
-        "right" if held.alt && !held.control => "\x1bf".to_string(),
+        // Option is Alt here: left and right move by word, as Ghostty's macOS default.
+        "left" if MACOS && held.alt && !held.control => "\x1bb".to_string(),
+        "right" if MACOS && held.alt && !held.control => "\x1bf".to_string(),
         "up" => cursor('A'),
         "down" => cursor('B'),
         "right" => cursor('C'),
@@ -89,9 +96,9 @@ fn legacy(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
         "f11" => tilde(23),
         "f12" => tilde(24),
         key if held.control => return control(key, held.alt),
-        // Option 组合里剩下的可打印键: ESC 前缀 + 键位字符, 不再送 macOS 组出的特殊符号.
+        // Alt with a printable key sends Escape and the key's own character.
         key if held.alt => return alt(key, held.shift),
-        // 文本输入负责普通字符; fn 修饰键不参与编码, 所以 fn+方向键就是方向键本身.
+        // Text input types plain characters; fn alone does not encode.
         _ => return None,
     };
     Some(sent.into_bytes())
@@ -193,9 +200,9 @@ fn kitty(keystroke: &Keystroke, mode: TermMode, event: Event) -> Option<Vec<u8>>
     }
     // Without event types a repeat is what a press looks like.
     let event = if event == Event::Repeat && !types { Event::Press } else { event };
-    // Cmd 加行编辑键仍是终端自己的动作, 不送给程序.
+    // Cmd with a line-editing key stays the terminal's own.
     if held.platform {
-        if held.control || held.alt || event != Event::Press {
+        if !MACOS || held.control || held.alt || event != Event::Press {
             return None;
         }
         let sent = match keystroke.key.as_str() {
@@ -227,19 +234,19 @@ fn kitty(keystroke: &Keystroke, mode: TermMode, event: Event) -> Option<Vec<u8>>
     if key == "escape" {
         return Some(kitty_escape(27, modifiers, event, None, None));
     }
-    // Enter, Tab and Backspace keep their legacy bytes without modifiers, so a user can still
-    // type commands after a program leaves the protocol set; with modifiers they are keys.
+    // Enter, Tab and Backspace keep their legacy bytes; with modifiers they are keys.
     if let Some(code) = match key {
         "enter" => Some(13_u32),
         "tab" => Some(9_u32),
         "backspace" => Some(127_u32),
         _ => None,
     } {
-        if modifiers == 1 && !all {
-            return (event == Event::Press).then(|| vec![code as u8]);
-        }
-        if !all && event != Event::Press {
+        // Without all keys as escapes they have no release, so `reset` still types after a crash.
+        if !all && event == Event::Release {
             return None;
+        }
+        if modifiers == 1 && !all {
+            return Some(vec![code as u8]);
         }
         return Some(kitty_escape(code, modifiers, event, None, text(keystroke.key_char.as_deref())));
     }
@@ -253,10 +260,18 @@ fn kitty(keystroke: &Keystroke, mode: TermMode, event: Event) -> Option<Vec<u8>>
         // Text input types printable characters; only modifiers make them keys.
         return None;
     }
-    let shifted = alternates
-        .then(|| character.is_ascii_lowercase().then(|| u32::from(character.to_ascii_uppercase())))
+    // The shifted key is the character the event types, or a letter's capital when it types none.
+    let shifted = (alternates && held.shift)
+        .then(|| {
+            keystroke
+                .key_char
+                .as_deref()
+                .and_then(single)
+                .filter(|typed| *typed != character)
+                .or_else(|| character.is_ascii_lowercase().then(|| character.to_ascii_uppercase()))
+        })
         .flatten()
-        .filter(|_| held.shift);
+        .map(u32::from);
     Some(kitty_escape(code, modifiers, event, shifted, text(keystroke.key_char.as_deref())))
 }
 
@@ -371,8 +386,13 @@ mod tests {
         assert_eq!(legacy_sent("alt-space", false), Some(b"\x1b ".to_vec()));
         assert_eq!(legacy_sent("alt-enter", false), Some(b"\x1b\r".to_vec()));
         assert_eq!(legacy_sent("alt-backspace", false), Some(b"\x1b\x7f".to_vec()));
-        assert_eq!(legacy_sent("alt-left", false), Some(b"\x1bb".to_vec()), "word left, as Ghostty's macOS default");
-        assert_eq!(legacy_sent("alt-right", false), Some(b"\x1bf".to_vec()), "word right, as Ghostty's macOS default");
+        let (left, right): (&[u8], &[u8]) = if MACOS { (b"\x1bb", b"\x1bf") } else { (b"\x1b[1;3D", b"\x1b[1;3C") };
+        assert_eq!(
+            legacy_sent("alt-left", false),
+            Some(left.to_vec()),
+            "word left on macOS, as Ghostty's default; xterm's modified arrow elsewhere"
+        );
+        assert_eq!(legacy_sent("alt-right", false), Some(right.to_vec()));
         assert_eq!(legacy_sent("alt-up", false), Some(b"\x1b[1;3A".to_vec()));
         assert_eq!(legacy_sent("alt-delete", false), Some(b"\x1b[3;3~".to_vec()));
         assert_eq!(legacy_sent("cmd-c", false), None, "copy stays the app's");
@@ -389,10 +409,36 @@ mod tests {
 
     #[test]
     fn command_arrows_edit_by_line() {
-        assert_eq!(legacy_sent("cmd-left", false), Some(b"\x01".to_vec()));
-        assert_eq!(legacy_sent("cmd-right", false), Some(b"\x05".to_vec()));
-        assert_eq!(legacy_sent("cmd-backspace", false), Some(b"\x15".to_vec()));
-        assert_eq!(legacy_sent("cmd-delete", false), Some(b"\x0b".to_vec()));
+        let line = |bytes: &[u8]| MACOS.then(|| bytes.to_vec());
+        assert_eq!(legacy_sent("cmd-left", false), line(b"\x01"));
+        assert_eq!(legacy_sent("cmd-right", false), line(b"\x05"));
+        assert_eq!(legacy_sent("cmd-backspace", false), line(b"\x15"));
+        assert_eq!(legacy_sent("cmd-delete", false), line(b"\x0b"));
+        assert_eq!(bytes(&parse("cmd-left"), kitty_mode(), Event::Press), line(b"\x01"), "the Super key stays the system's off macOS");
+    }
+
+    #[test]
+    fn a_held_key_repeats_without_the_protocol() {
+        let held = |keys| bytes(&parse(keys), TermMode::empty(), Event::Repeat);
+        assert_eq!(held("backspace"), Some(b"\x7f".to_vec()));
+        assert_eq!(held("left"), Some(b"\x1b[D".to_vec()));
+        assert_eq!(bytes(&parse("backspace"), TermMode::empty(), Event::Release), None, "no release without the protocol");
+    }
+
+    #[test]
+    fn a_shifted_symbol_reports_the_character_it_types() {
+        assert_eq!(bytes(&typed("ctrl-shift-=", "+"), kitty_mode(), Event::Press), Some(b"\x1b[61:43;6u".to_vec()));
+        assert_eq!(
+            bytes(&parse("ctrl-shift-a"), kitty_mode(), Event::Press),
+            Some(b"\x1b[97:65;6u".to_vec()),
+            "a letter typing nothing still names its capital"
+        );
+    }
+
+    #[test]
+    fn a_symbol_whose_shift_the_platform_consumed_goes_without_its_alternate() {
+        // gpui turns Ctrl+Shift+= into key "+" with Shift cleared on every platform.
+        assert_eq!(bytes(&typed("ctrl-+", "+"), kitty_mode(), Event::Press), Some(b"\x1b[43;5u".to_vec()));
     }
 
     #[test]
@@ -447,6 +493,18 @@ mod tests {
         let no_events = TermMode::DISAMBIGUATE_ESC_CODES;
         assert_eq!(bytes(&parse("ctrl-a"), no_events, Event::Release), None);
         assert_eq!(bytes(&parse("ctrl-a"), no_events, Event::Repeat), Some(b"\x1b[97;5u".to_vec()), "a repeat looks like a press");
+    }
+
+    #[test]
+    fn enter_tab_and_backspace_repeat_under_event_types() {
+        let flags = TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_EVENT_TYPES;
+        for (key, byte) in [("enter", b"\r"), ("tab", b"\t"), ("backspace", b"\x7f")] {
+            let sent = |event| bytes(&parse(key), flags, event);
+            assert_eq!(sent(Event::Press), Some(byte.to_vec()), "{key} pressed");
+            assert_eq!(sent(Event::Repeat), Some(byte.to_vec()), "{key} held");
+            assert_eq!(sent(Event::Release), None, "{key} released");
+        }
+        assert_eq!(bytes(&parse("shift-enter"), flags, Event::Repeat), Some(b"\x1b[13;2:2u".to_vec()), "a modified one repeats as a key");
     }
 
     #[test]

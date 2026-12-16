@@ -1,39 +1,17 @@
-use super::graph::GraphRow;
-use super::graph::Half;
-use crate::data_display::Avatar;
-use crate::data_display::Tag;
-use crate::data_display::Tone;
-use crate::primitives::FocusRing;
-use crate::theme::ActiveTheme;
-use crate::theme::AvatarSize;
-use crate::theme::ControlSize;
-use crate::theme::IconSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::Ellipsis;
-use gpui::AnyElement;
-use gpui::App;
-use gpui::Bounds;
-use gpui::ElementId;
-use gpui::Hsla;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::PathBuilder;
-use gpui::Pixels;
-use gpui::RenderOnce;
-use gpui::Role;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::Window;
-use gpui::canvas;
-use gpui::div;
-use gpui::point;
-use gpui::prelude::*;
-use gpui::size;
-use gpui::uniform_list;
 use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Bounds, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
+    div, point, prelude::*, size, uniform_list,
+};
+
+use super::graph::{GraphRow, Half};
+use crate::{
+    data_display::{Avatar, Tag, Tone},
+    primitives::FocusRing,
+    theme::{ActiveTheme, AvatarSize, ControlSize, IconSize, Radius, TextSize},
+    typography::SelectableText,
+};
 
 /// A commit as lists show it; first parent first.
 #[derive(Clone, Debug, PartialEq)]
@@ -130,17 +108,37 @@ impl RenderOnce for CommitItem {
             .when(!self.selected, |row| row.hover(|row| row.bg(colors.hover)))
             .when_some(pick, |row, pick| row.cursor_pointer().on_click(move |_, window, cx| pick(&picked, window, cx)))
             .child(Avatar::new((self.id.clone(), "author"), commit.author.clone()).size(AvatarSize::Xs))
-            .children(commit.refs.iter().enumerate().map(|(ix, name)| {
-                let tone = if name.starts_with('v') {
-                    Tone::Warning
-                } else if name.contains('/') {
-                    Tone::Neutral
-                } else {
-                    Tone::Info
-                };
-                Tag::new((self.id.clone(), format!("ref-{ix}")), name.clone()).tone(tone)
-            }))
-            .child(div().flex_1().min_w_24().text_color(colors.fg).child(Ellipsis::new(commit.subject)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_24()
+                    .debug_selector({
+                        let id = commit.id.clone();
+                        move || format!("commit-title-{id}")
+                    })
+                    .text_color(colors.fg)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(SelectableText::new("commit-subject", commit.subject).ellipsis()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .flex_shrink(1.0)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .children(commit.refs.iter().enumerate().map(|(ix, name)| {
+                        let tone = if name.starts_with('v') {
+                            Tone::Warning
+                        } else if name.contains('/') {
+                            Tone::Neutral
+                        } else {
+                            Tone::Info
+                        };
+                        Tag::new((self.id.clone(), format!("ref-{ix}")), name.clone()).tone(tone)
+                    })),
+            )
             // Narrow, the details give way before the subject.
             .child(
                 div()
@@ -150,9 +148,14 @@ impl RenderOnce for CommitItem {
                     .whitespace_nowrap()
                     .flex()
                     .gap_2()
-                    .child(div().text_color(colors.fg_muted).child(commit.author))
-                    .child(div().font_family(theme.mono_family.clone()).text_color(colors.fg_subtle).child(short))
-                    .child(div().text_color(colors.fg_subtle).child(commit.when)),
+                    .child(div().text_color(colors.fg_muted).child(SelectableText::new("commit-author", commit.author)))
+                    .child(
+                        div()
+                            .font_family(theme.mono_family.clone())
+                            .text_color(colors.fg_subtle)
+                            .child(SelectableText::new("commit-hash", short)),
+                    )
+                    .child(div().text_color(colors.fg_subtle).child(SelectableText::new("commit-when", commit.when))),
             )
     }
 }
@@ -226,6 +229,7 @@ fn lanes_cell(row: GraphRow, span: usize, lane: Pixels, height: Pixels, stroke: 
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window, _| {
+            let lane = bounds.size.width / span.max(1) as f32;
             let x = |at: usize| bounds.origin.x + lane * (at as f32 + 0.5);
             let (top, middle, bottom) = (bounds.origin.y, bounds.origin.y + height / 2.0, bounds.origin.y + height);
             for piece in &row.strokes {
@@ -250,6 +254,7 @@ fn lanes_cell(row: GraphRow, span: usize, lane: Pixels, height: Pixels, stroke: 
     )
     .flex_none()
     .w(width)
+    .max_w(gpui::relative(0.25))
     .h(height)
     .into_any_element()
 }

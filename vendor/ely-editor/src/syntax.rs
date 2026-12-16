@@ -1,11 +1,9 @@
-use super::buffer::Buffer;
-use crate::forms::Kind;
-use crate::forms::Syntax;
-use crate::forms::code_highlights_with;
-use crate::forms::lex;
-use gpui::App;
-use gpui::HighlightStyle;
 use std::ops::Range;
+
+use gpui::{App, HighlightStyle};
+
+use super::buffer::Buffer;
+use crate::forms::{Kind, Syntax, code_highlights_with, lex};
 
 /// Each line that opens a block, and the last line the block holds, read from indentation.
 pub(crate) fn folds(buffer: &Buffer) -> Vec<(usize, usize)> {
@@ -56,6 +54,10 @@ pub(crate) fn brackets(buffer: &Buffer) -> Vec<Bracket> {
     for line in 0..buffer.lines() {
         let start = buffer.line_range(line).start;
         let text = buffer.line(line);
+        // A line with no bracket character adds none, so its lex is skipped.
+        if !text.contains(['(', ')', '[', ']', '{', '}']) {
+            continue;
+        }
         for (range, kind) in lex(text) {
             if kind != Kind::Mark {
                 continue;

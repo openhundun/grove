@@ -1,20 +1,12 @@
-use crate::data_display::Badge;
-use crate::lists::GitStatus;
-use crate::primitives::Tooltip;
-use crate::theme::ActiveTheme;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::tabular;
-use gpui::App;
-use gpui::ElementId;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
+use gpui::{App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Styled, Window, div, prelude::*};
+
+use crate::{
+    data_display::Badge,
+    lists::GitStatus,
+    primitives::Tooltip,
+    theme::{ActiveTheme, Radius, TextSize},
+    typography::tabular,
+};
 
 /// A file's git status as its letter in its tone; the word shows on hover.
 ///

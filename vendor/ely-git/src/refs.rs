@@ -1,38 +1,15 @@
-use crate::buttons::ButtonVariant;
-use crate::buttons::IconButton;
-use crate::i18n;
-use crate::navigation::Group;
-use crate::navigation::Palette;
-use crate::navigation::Row;
-use crate::navigation::fuzzy;
-use crate::navigation::marked;
-use crate::navigation::query_field;
-use crate::primitives::FocusRing;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::IconSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::Ellipsis;
-use crate::typography::tabular;
-use gpui::AnyElement;
-use gpui::App;
-use gpui::ElementId;
-use gpui::FontWeight;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::Role;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
 use std::rc::Rc;
+
+use gpui::{AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*};
+
+use crate::{
+    buttons::{ButtonVariant, IconButton},
+    i18n,
+    navigation::{Group, Palette, Row, fuzzy, marked, query_field},
+    primitives::{FocusRing, Icon, IconName},
+    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
+    typography::{SelectableText, tabular},
+};
 
 /// A branch, its upstream distance, and its last commit.
 #[derive(Clone, Debug, PartialEq)]
@@ -264,7 +241,14 @@ pub(super) fn listed(id: ElementId, entry: Entry, pick: Option<Pick>, cx: &App) 
                             .flex()
                             .gap_2()
                             .text_color(colors.fg_subtle)
-                            .child(div().flex_1().min_w_0().child(Ellipsis::new(detail)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(SelectableText::new("ref-detail", detail).ellipsis()),
+                            )
                             .children(trailing.into_iter().map(|words| tabular(div().flex_none()).child(words))),
                     )
                 }),
@@ -356,7 +340,7 @@ impl RenderOnce for BranchList {
                 let name = div()
                     .when(branch.current, |name| name.font_weight(FontWeight::SEMIBOLD))
                     .text_color(colors.fg)
-                    .child(branch.name.clone())
+                    .child(SelectableText::new("branch-name", branch.name.clone()))
                     .into_any_element();
                 let bind = |handler: &Option<OnName>| {
                     handler.clone().map(|handler| {

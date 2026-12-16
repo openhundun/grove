@@ -1,22 +1,13 @@
-use crate::i18n;
-use crate::navigation::Group;
-use crate::navigation::Palette;
-use crate::navigation::Row;
-use crate::navigation::fuzzy;
-use crate::navigation::marked;
-use crate::navigation::query_field;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use gpui::App;
-use gpui::ElementId;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
 use std::rc::Rc;
+
+use gpui::{App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+
+use crate::{
+    i18n,
+    navigation::{Group, Palette, Row, fuzzy, marked, query_field},
+    primitives::IconName,
+    theme::ActiveTheme,
+};
 
 /// A command run before: what, where, when, and how it ended when that is known.
 #[derive(Clone, Debug, PartialEq)]

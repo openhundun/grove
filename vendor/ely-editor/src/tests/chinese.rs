@@ -1,15 +1,8 @@
 //! The find box reads in Chinese under zh-CN.
 
-use crate::forms::TextInput;
-use crate::i18n::I18n;
-use crate::theme::Theme;
-use gpui::Entity;
-use gpui::IntoElement;
-use gpui::Render;
-use gpui::TestAppContext;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
+use gpui::{Entity, IntoElement, Render, TestAppContext, Window, div, prelude::*};
+
+use crate::{forms::TextInput, i18n::I18n, theme::Theme};
 
 struct Host(Entity<TextInput>, Entity<TextInput>);
 

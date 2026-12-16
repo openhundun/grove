@@ -1,28 +1,62 @@
+mod bars;
 mod chinese;
+mod find;
 mod scroll;
 mod stale;
+mod tabs;
 mod wide;
+mod wrap;
+mod wrap_input;
 
-use super::Blame;
-use super::CodeEditor;
-use super::GhostText;
-use super::InlayHint;
-use super::LineNumbers;
-use super::layout::Row;
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+use gpui::{ClipboardItem, Entity, EntityInputHandler, FontWeight, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, px};
+
+use super::{Blame, CodeEditor, GhostText, InlayHint, LineNumbers, layout::Row};
 use crate::theme::Theme;
-use gpui::ClipboardItem;
-use gpui::Entity;
-use gpui::EntityInputHandler;
-use gpui::TestAppContext;
-use gpui::VisualTestContext;
-use std::cell::Cell;
-use std::rc::Rc;
-use std::time::Duration;
 
 pub(super) fn editor<'a>(text: &str, cx: &'a mut TestAppContext) -> (Entity<CodeEditor>, &'a mut VisualTestContext) {
     cx.update(Theme::init);
     let text = text.to_string();
     cx.add_window_view(move |window, cx| CodeEditor::new(text, window, cx))
+}
+
+#[gpui::test]
+fn set_typography_refits_the_rows(cx: &mut TestAppContext) {
+    let (editor, cx) = editor("fn main() {}\n", cx);
+    editor.update(cx, |editor, cx| editor.set_typography("monospace".into(), 20.0, FontWeight::NORMAL, 1.0, cx));
+    cx.run_until_parked();
+    let metrics = editor.read_with(cx, |editor, _| editor.metrics());
+    assert_eq!(metrics.size, px(20.0));
+    assert_eq!(metrics.line, px(20.0));
+    assert!(metrics.advance > px(0.0));
+}
+
+#[gpui::test]
+fn a_zero_size_or_line_height_keeps_rows_that_show(cx: &mut TestAppContext) {
+    let cases = [(0.0, 1.35), (14.0, 0.0), (-3.0, -1.0), (f32::NAN, f32::NAN), (14.0, f32::MAX), (f32::MAX, 1.0)];
+    for (size, leading) in cases {
+        let (editor, cx) = editor("fn main() {}\n", cx);
+        editor.update(cx, |editor, cx| editor.set_typography("monospace".into(), size, FontWeight::NORMAL, leading, cx));
+        cx.run_until_parked();
+        let metrics = editor.read_with(cx, |editor, _| editor.metrics());
+        let shown = metrics.size > px(4.0) && metrics.line > px(4.0) && metrics.advance > px(0.0);
+        let finite = f32::from(metrics.size).is_finite() && f32::from(metrics.line).is_finite();
+        let shown = shown && finite;
+        assert!(shown, "{size} {leading}: {metrics:?}");
+    }
+}
+
+#[gpui::test]
+fn a_leading_that_rounds_to_nothing_keeps_a_row(cx: &mut TestAppContext) {
+    let (editor, cx) = editor("fn main() {}\n", cx);
+    editor.update(cx, |editor, cx| {
+        editor.set_typography("monospace".into(), 14.0, FontWeight::NORMAL, 0.01, cx);
+        editor.set_typewriter(true, cx);
+    });
+    cx.run_until_parked();
+    let metrics = editor.read_with(cx, |editor, _| editor.metrics());
+    assert!(metrics.line >= px(1.0), "{metrics:?}");
 }
 
 #[gpui::test]
@@ -70,6 +104,25 @@ fn toggling_comments_twice_restores_the_lines(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tabs_follow_stops_for_indent_and_outdent(cx: &mut TestAppContext) {
+    {
+        let (editor, cx) = editor("\tfoo", cx);
+        editor.update(cx, |editor, cx| {
+            let caret = 4..4;
+            editor.select([caret], cx);
+            editor.indent(cx);
+            assert_eq!(editor.text(), "\tfoo ");
+        });
+    }
+    let (outdent, cx) = editor("\t\tfoo", cx);
+    outdent.update(cx, |editor, cx| {
+        editor.select_all(cx);
+        editor.outdent(cx);
+        assert_eq!(editor.text(), "\tfoo");
+    });
+}
+
+#[gpui::test]
 fn a_multi_line_ghost_moves_the_rest_of_its_line_below_it(cx: &mut TestAppContext) {
     let (editor, cx) = editor("call(x)\nnext", cx);
     editor.update(cx, |editor, cx| {
@@ -101,8 +154,7 @@ fn hidden_numbers_draw(cx: &mut TestAppContext) {
     let (editor, cx) = editor("a\nb", cx);
     editor.update(cx, |editor, cx| editor.set_line_numbers(LineNumbers::Hidden, cx));
     cx.run_until_parked();
-    // The breakpoint slot and the one-cell gap before the code; no number and no fold column.
-    assert_eq!(editor.read_with(cx, |editor, _| editor.gutter_columns()), 3);
+    assert_eq!(editor.read_with(cx, |editor, _| editor.gutter_columns()), 5);
 }
 
 #[gpui::test]
@@ -120,9 +172,102 @@ fn blame_gutter_aligns_author_and_date_columns(cx: &mut TestAppContext) {
         editor.set_read_only(true, cx);
     });
     cx.run_until_parked();
-    // The longest author, one space past the widest name, the ten-cell date, a gap, the number
-    // and a gap before the code; a read-only preview keeps no breakpoint slot and this text has no folds.
     assert_eq!(editor.read_with(cx, |editor, _| editor.gutter_columns()), 16 + 1 + 10 + 1 + 2 + 1);
+}
+
+#[gpui::test]
+fn blame_columns_hide_when_empty_and_fit_cjk_authors(cx: &mut TestAppContext) {
+    let (editor, cx) = editor("a\nb", cx);
+    cx.run_until_parked();
+    let plain = editor.read_with(cx, |editor, _| editor.gutter_columns());
+    editor.update(cx, |editor, cx| editor.set_blame(vec![None, None], cx));
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |editor, _| editor.gutter_columns()), plain);
+    editor.update(cx, |editor, cx| editor.set_blame(vec![Some(Blame { author: "开源混沌".into(), date: None }), None], cx));
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |editor, _| editor.gutter_columns()), 8 + 1 + 2 + 1);
+}
+
+#[gpui::test]
+fn blame_author_width_is_capped_at_twenty_four_cells(cx: &mut TestAppContext) {
+    let (editor, cx) = editor("a", cx);
+    editor.update(cx, |editor, cx| editor.set_blame(vec![Some(Blame { author: "a".repeat(30).into(), date: None })], cx));
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |editor, _| editor.gutter_columns()), 24 + 1 + 2 + 1);
+}
+
+#[gpui::test]
+fn read_only_gutter_hides_the_breakpoint_slot(cx: &mut TestAppContext) {
+    let (editor, cx) = editor("a\nb", cx);
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |editor, _| editor.gutter_columns()), 8);
+    editor.update(cx, |editor, cx| editor.set_read_only(true, cx));
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |editor, _| editor.gutter_columns()), 6);
+    editor.update(cx, |editor, cx| editor.set_line_numbers(LineNumbers::Hidden, cx));
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |editor, _| editor.gutter_columns()), 3);
+}
+
+#[gpui::test]
+fn new_text_and_undo_clear_blame(cx: &mut TestAppContext) {
+    let (editor, cx) = editor("a\nb", cx);
+    let blame = || vec![Some(Blame { author: "ubuntu".into(), date: None })];
+    editor.update(cx, |editor, cx| editor.set_blame(blame(), cx));
+    assert!(!editor.read_with(cx, |editor, _| editor.marks.blame.is_empty()));
+    editor.update(cx, |editor, cx| editor.set_text("c", cx));
+    assert!(editor.read_with(cx, |editor, _| editor.marks.blame.is_empty()));
+    editor.update(cx, |editor, cx| {
+        editor.set_blame(blame(), cx);
+        let start = 0..0;
+        editor.select([start], cx);
+        editor.type_text("x", cx);
+    });
+    assert!(!editor.read_with(cx, |editor, _| editor.marks.blame.is_empty()));
+    editor.update(cx, |editor, cx| editor.undo(cx));
+    assert!(editor.read_with(cx, |editor, _| editor.marks.blame.is_empty()));
+}
+
+#[gpui::test]
+fn a_hidden_caret_does_not_blink_and_still_selects(cx: &mut TestAppContext) {
+    cx.update(Theme::init);
+    let (editor, cx) = cx.add_window_view(|window, cx| CodeEditor::new("abc", window, cx).read_only().show_caret(false));
+    let redraws = Rc::new(Cell::new(0));
+    let counted = redraws.clone();
+    let _count = cx.update(|_, cx| cx.observe(&editor, move |_, _| counted.set(counted.get() + 1)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        let focus = editor.read(cx).focus.clone();
+        focus.focus(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!editor.read_with(cx, |editor, _| editor.caret_on));
+    redraws.set(0);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(redraws.get(), 0);
+    editor.update(cx, |editor, cx| {
+        let all = 0..3;
+        editor.select([all], cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |editor, _| editor.primary().range()), 0..3);
+    assert_eq!(editor.read_with(cx, |editor, _| editor.text().to_string()), "abc");
+}
+
+#[gpui::test]
+fn the_code_font_disables_ligatures(cx: &mut TestAppContext) {
+    let (editor, cx) = editor("-> => !==", cx);
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |editor, cx| editor.code_font(cx).features), gpui::FontFeatures::disable_ligatures());
+}
+
+#[gpui::test]
+fn a_hidden_caret_keeps_bracket_pairing_off(cx: &mut TestAppContext) {
+    cx.update(Theme::init);
+    let (editor, cx) = cx.add_window_view(|window, cx| CodeEditor::new("(x)", window, cx).show_caret(false));
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |editor, _| editor.frame.matched.is_none()));
 }
 
 #[gpui::test]
@@ -150,6 +295,48 @@ fn a_read_only_editor_ignores_typing_and_undo(cx: &mut TestAppContext) {
         editor.undo(cx);
         assert_eq!(editor.text(), "xy");
     });
+}
+
+#[gpui::test]
+fn enter_presses_the_banner_button_inside_the_editor(cx: &mut TestAppContext) {
+    let (editor, cx) = editor("x", cx);
+    cx.update(|window, cx| {
+        super::keys::bind_keys(cx);
+        editor.update(cx, |editor, cx| editor.set_read_only(true, cx));
+        window.refresh();
+    });
+    cx.run_until_parked();
+    let focus = editor.read_with(cx, |editor, _| editor.focus.clone());
+    cx.update(|window, cx| {
+        window.focus(&focus, cx);
+        window.focus_next(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("enter").expect("a key") });
+    cx.run_until_parked();
+    assert!(!editor.read_with(cx, |editor, _| editor.is_read_only()));
+}
+
+#[gpui::test]
+fn a_preview_without_the_notice_keeps_its_lock(cx: &mut TestAppContext) {
+    cx.update(Theme::init);
+    let (editor, cx) = cx.add_window_view(|window, cx| CodeEditor::new("x", window, cx).read_only().read_only_notice(false));
+    cx.update(|window, cx| {
+        super::keys::bind_keys(cx);
+        window.refresh();
+    });
+    cx.run_until_parked();
+    let focus = editor.read_with(cx, |editor, _| editor.focus.clone());
+    cx.update(|window, cx| {
+        window.focus(&focus, cx);
+        window.focus_next(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("enter").expect("a key") });
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |editor, _| editor.is_read_only()), "without the notice there is no Make editable button to press");
 }
 
 #[gpui::test]
@@ -208,7 +395,7 @@ impl CodeEditor {
     /// Whether line `line` has a row now.
     fn frame_shows(&self, line: usize) -> bool {
         let hide = super::layout::hidden(self.buffer.lines(), &super::syntax::folds(&self.buffer), &self.folded);
-        super::layout::rows(&self.buffer, &hide, &self.marks).contains(&Row::Line(line))
+        super::layout::rows(&self.buffer, &hide, &self.marks, |_| Vec::new()).contains(&Row::Line(line))
     }
 }
 
@@ -254,15 +441,9 @@ fn only_a_focused_editor_blinks(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn escape_in_the_find_query_closes_the_box(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, Focusable as _, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+
     use crate::forms::TextInput;
-    use gpui::AppContext as _;
-    use gpui::Focusable as _;
-    use gpui::IntoElement;
-    use gpui::ParentElement as _;
-    use gpui::Render;
-    use gpui::Styled as _;
-    use gpui::Window;
-    use gpui::div;
 
     struct Host {
         query: Entity<TextInput>,

@@ -1,35 +1,14 @@
-use crate::buttons::ButtonVariant;
-use crate::buttons::IconButton;
-use crate::buttons::ToggleButton;
-use crate::buttons::ToggleItem;
-use crate::forms::Choice;
-use crate::forms::Enter;
-use crate::forms::Input;
-use crate::forms::Select;
-use crate::forms::TextInput;
-use crate::i18n;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::IconSize;
-use crate::theme::Palette;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use gpui::App;
-use gpui::ElementId;
-use gpui::Entity;
-use gpui::Hsla;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
 use std::rc::Rc;
+
+use gpui::{App, ElementId, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div};
+
+use crate::{
+    buttons::{ButtonVariant, IconButton, ToggleButton, ToggleItem},
+    forms::{Choice, Enter, Input, Select, TextInput},
+    i18n,
+    primitives::{Icon, IconName},
+    theme::{ActiveTheme, ControlSize, IconSize, Palette, Radius, TextSize},
+};
 
 /// The color a log line reads in, from the level it opens with.
 pub(crate) fn tone(line: &str, colors: &Palette) -> Hsla {

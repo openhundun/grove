@@ -1,38 +1,19 @@
-use super::badges::GitStatusBadge;
-use crate::buttons::Button;
-use crate::buttons::ButtonVariant;
-use crate::buttons::IconButton;
-use crate::forms::Checkbox;
-use crate::forms::Input;
-use crate::forms::Submit;
-use crate::forms::TextInput;
-use crate::i18n;
-use crate::lists::GitStatus;
-use crate::primitives::FocusRing;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::Ellipsis;
-use crate::typography::tabular;
-use gpui::AnyElement;
-use gpui::App;
-use gpui::ElementId;
-use gpui::Entity;
-use gpui::FontWeight;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::Role;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
 use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*,
+};
+
+use super::badges::GitStatusBadge;
+use crate::{
+    buttons::{Button, ButtonVariant, IconButton},
+    forms::{Checkbox, Input, Submit, TextInput},
+    i18n,
+    lists::GitStatus,
+    primitives::{FocusRing, IconName},
+    theme::{ActiveTheme, ControlSize, Radius, TextSize},
+    typography::{SelectableText, tabular},
+};
 
 /// A changed file: path, status, and lines changed.
 #[derive(Clone, Debug, PartialEq)]
@@ -229,9 +210,19 @@ impl ChangesList {
                                 move || format!("change-name-{path}")
                             })
                             .when(file.status == GitStatus::Deleted, |name| name.line_through())
-                            .child(Ellipsis::new(name)),
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(SelectableText::new("change-name", name).ellipsis()),
                     )
-                    .child(div().flex_1().min_w_0().text_color(colors.fg_subtle).child(Ellipsis::new(folder))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(colors.fg_subtle)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(SelectableText::new("change-folder", folder).ellipsis()),
+                    ),
             )
             .child(
                 div()

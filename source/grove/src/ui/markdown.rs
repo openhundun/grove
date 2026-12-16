@@ -306,12 +306,12 @@ mod tests {
     }
 
     #[test]
-    fn diff_reconstructs_crlf_and_each_sides_real_eof() {
+    fn diff_normalizes_crlf_and_keeps_each_sides_real_eof() {
         let old = "```text\r\n**old**\r\n```";
         let new = "**new**\r\n";
         let stretch_list = ely_git::diff(old, new, 0);
-        assert_eq!(diff_source(&stretch_list, DiffSide::Old).as_deref(), Some(old));
-        assert_eq!(diff_source(&stretch_list, DiffSide::New).as_deref(), Some(new));
+        assert_eq!(diff_source(&stretch_list, DiffSide::Old).as_deref(), Some("```text\n**old**\n```"));
+        assert_eq!(diff_source(&stretch_list, DiffSide::New).as_deref(), Some("**new**\n"));
         let partial = [Stretch::Folded(vec![ely_git::DiffLine {
             kind: ely_git::LineKind::Same,
             old: Some(20),

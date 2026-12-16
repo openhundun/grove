@@ -1,6 +1,4 @@
-use similar::DiffableStr;
-use similar::MergeResolution;
-use similar::TextMerge;
+use similar::{DiffableStr, MergeResolution, TextMerge};
 
 /// Which side a conflict takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

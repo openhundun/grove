@@ -1,31 +1,14 @@
-use crate::buttons::ButtonVariant;
-use crate::buttons::IconButton;
-use crate::motion::Spinner;
-use crate::primitives::Disclosure;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::IconSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::Ellipsis;
-use crate::typography::format;
-use gpui::App;
-use gpui::ElementId;
-use gpui::FontWeight;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
-use std::rc::Rc;
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
+
+use gpui::{App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*};
+
+use crate::{
+    buttons::{ButtonVariant, IconButton},
+    motion::Spinner,
+    primitives::{Disclosure, Icon, IconName},
+    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
+    typography::{Ellipsis, format},
+};
 
 /// Where a task's last run stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

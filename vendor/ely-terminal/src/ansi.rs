@@ -1,27 +1,10 @@
+use std::ops::{Index, Range};
+
+use gpui::{App, FontStyle, FontWeight, HighlightStyle, IntoElement, ParentElement, RenderOnce, SharedString, StrikethroughStyle, Styled, StyledText, UnderlineStyle, Window, div};
+use vte::ansi::{Attr, Color, Handler, Processor, Rgb};
+
 use super::colors::Ink;
-use crate::theme::ActiveTheme;
-use crate::theme::TextSize;
-use gpui::App;
-use gpui::FontStyle;
-use gpui::FontWeight;
-use gpui::HighlightStyle;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::StrikethroughStyle;
-use gpui::Styled;
-use gpui::StyledText;
-use gpui::UnderlineStyle;
-use gpui::Window;
-use gpui::div;
-use std::ops::Index;
-use std::ops::Range;
-use vte::ansi::Attr;
-use vte::ansi::Color;
-use vte::ansi::Handler;
-use vte::ansi::Processor;
-use vte::ansi::Rgb;
+use crate::theme::{ActiveTheme, TextSize};
 
 /// How text prints after the escape codes so far.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -165,8 +148,9 @@ impl RenderOnce for AnsiText {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use vte::ansi::NamedColor;
+
+    use super::*;
 
     #[test]
     fn codes_become_pens_and_drop_out_of_the_text() {

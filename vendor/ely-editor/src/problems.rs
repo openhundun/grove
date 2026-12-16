@@ -1,29 +1,13 @@
-use crate::buttons::ToggleButton;
-use crate::buttons::ToggleItem;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::primitives::Severity;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::IconSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::Ellipsis;
-use crate::typography::format;
-use gpui::App;
-use gpui::ElementId;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::MouseButton;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
 use std::rc::Rc;
+
+use gpui::{App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*};
+
+use crate::{
+    buttons::{ToggleButton, ToggleItem},
+    primitives::{Icon, IconName, Severity},
+    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
+    typography::{Ellipsis, format},
+};
 
 /// A problem the tools found: where, how bad, what, and which tool said so.
 #[derive(Clone, Debug, PartialEq)]

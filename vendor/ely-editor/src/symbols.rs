@@ -1,28 +1,15 @@
-use crate::buttons::SegmentedControl;
-use crate::i18n;
-use crate::lists::Tree;
-use crate::lists::TreeNode;
-use crate::navigation::Group;
-use crate::navigation::Palette;
-use crate::navigation::Row;
-use crate::navigation::fuzzy;
-use crate::navigation::marked;
-use crate::navigation::query_field;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::Palette as Colors;
-use gpui::App;
-use gpui::ElementId;
-use gpui::Hsla;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
 use std::rc::Rc;
+
+use gpui::{App, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+
+use crate::{
+    buttons::SegmentedControl,
+    i18n,
+    lists::{Tree, TreeNode},
+    navigation::{Group, Palette, Row, fuzzy, marked, query_field},
+    primitives::IconName,
+    theme::{ActiveTheme, ControlSize, Palette as Colors},
+};
 
 /// What a symbol in code is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

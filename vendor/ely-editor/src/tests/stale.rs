@@ -1,11 +1,10 @@
+use gpui::{Entity, EntityInputHandler, TestAppContext};
+
 use super::editor;
-use crate::CodeEditor;
-use crate::GhostText;
-use crate::InlayHint;
-use crate::theme::Theme;
-use gpui::Entity;
-use gpui::EntityInputHandler;
-use gpui::TestAppContext;
+use crate::{
+    theme::Theme,
+    {CodeEditor, GhostText, InlayHint},
+};
 
 #[gpui::test]
 fn ranges_from_an_older_text_are_left(cx: &mut TestAppContext) {
@@ -88,8 +87,7 @@ struct Boxed(Entity<CodeEditor>);
 
 impl gpui::Render for Boxed {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        use gpui::ParentElement as _;
-        use gpui::Styled as _;
+        use gpui::{ParentElement as _, Styled as _};
         gpui::div().w(gpui::px(480.0)).h(gpui::px(240.0)).child(self.0.clone())
     }
 }

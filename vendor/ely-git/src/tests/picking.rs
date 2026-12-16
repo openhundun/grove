@@ -1,34 +1,11 @@
 //! Long lists draw in view, load more, pick by key.
 
-use crate::Blame;
-use crate::BlameView;
-use crate::Branch;
-use crate::BranchList;
-use crate::Commit;
-use crate::CommitList;
-use crate::FileHistory;
-use crate::GitTag;
-use crate::Stash;
-use crate::StashList;
-use crate::TagList;
-use crate::forms;
-use crate::primitives::FocusNext;
-use crate::theme::Theme;
-use gpui::Context;
-use gpui::IntoElement;
-use gpui::KeyBinding;
-use gpui::KeyUpEvent;
-use gpui::Keystroke;
-use gpui::ParentElement;
-use gpui::Render;
-use gpui::Styled;
-use gpui::TestAppContext;
-use gpui::VisualTestContext;
-use gpui::Window;
-use gpui::div;
-use gpui::px;
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
+
+use gpui::{Context, IntoElement, KeyBinding, KeyUpEvent, Keystroke, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div, px};
+
+use crate::{Blame, BlameView, Branch, BranchList, Commit, CommitList, FileHistory, GitTag, Stash, StashList, TagList};
+use crate::{forms, primitives::FocusNext, theme::Theme};
 
 fn commit(n: usize) -> Commit {
     Commit {

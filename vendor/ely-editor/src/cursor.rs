@@ -1,5 +1,6 @@
-use super::buffer::Buffer;
 use std::ops::Range;
+
+use super::buffer::Buffer;
 
 /// A cursor and the text it holds: `head` moves, `anchor` stays; `goal` keeps the column a vertical move aims for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +30,7 @@ impl Selection {
     }
 
     /// Moves the head, keeping the anchor when `extend`, or collapsing onto the head.
-    fn to(self, head: usize, extend: bool) -> Self {
+    pub(crate) fn to(self, head: usize, extend: bool) -> Self {
         Self { anchor: if extend { self.anchor } else { head }, head, goal: None }
     }
 }

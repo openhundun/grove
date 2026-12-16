@@ -1,28 +1,15 @@
-use crate::buttons::Button;
-use crate::buttons::ButtonVariant;
-use crate::charts::compact;
-use crate::data_display::Avatar;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::AvatarSize;
-use crate::theme::ControlSize;
-use crate::theme::IconSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::Ellipsis;
-use gpui::App;
-use gpui::ElementId;
-use gpui::FontWeight;
-use gpui::IntoElement;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::Styled;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
 use std::rc::Rc;
+
+use gpui::{App, ElementId, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::*};
+
+use crate::{
+    buttons::{Button, ButtonVariant},
+    charts::compact,
+    data_display::Avatar,
+    primitives::{Icon, IconName},
+    theme::{ActiveTheme, AvatarSize, ControlSize, IconSize, Radius, TextSize},
+    typography::Ellipsis,
+};
 
 /// Where an extension stands here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

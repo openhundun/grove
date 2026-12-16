@@ -1,26 +1,16 @@
+use gpui::{Context, IntoElement, KeyBinding, KeyUpEvent, Keystroke, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div, px};
+
 use super::DiffViewer;
-use gpui::Context;
-use gpui::IntoElement;
-use gpui::KeyBinding;
-use gpui::KeyUpEvent;
-use gpui::Keystroke;
-use gpui::ParentElement;
-use gpui::Render;
-use gpui::Styled;
-use gpui::TestAppContext;
-use gpui::VisualTestContext;
-use gpui::Window;
-use gpui::div;
-use gpui::px;
 
 mod colors;
 mod commit;
+mod display;
+mod find;
+mod folds;
+mod no_newline;
 mod picking;
 mod scroll;
-use crate::forms;
-use crate::lists::GitStatus;
-use crate::primitives::FocusNext;
-use crate::theme::Theme;
+use crate::{forms, lists::GitStatus, primitives::FocusNext, theme::Theme};
 
 /// A diff whose first stretch folds, and folds asked open.
 struct Folded {
@@ -180,8 +170,7 @@ impl Render for Rows {
 
 #[gpui::test]
 fn a_row_says_which_section_it_is_in(cx: &mut TestAppContext) {
-    use super::ChangeAction;
-    use super::ChangeSection;
+    use super::{ChangeAction, ChangeSection};
     cx.update(|cx| {
         Theme::init(cx);
         forms::bind_keys(cx);

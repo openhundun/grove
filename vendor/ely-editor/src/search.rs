@@ -1,30 +1,15 @@
-use crate::primitives::Disclosure;
-use crate::primitives::Icon;
-use crate::primitives::IconName;
-use crate::theme::ActiveTheme;
-use crate::theme::IconSize;
-use crate::theme::Radius;
-use crate::theme::TextSize;
-use crate::typography::format;
-use gpui::AnyElement;
-use gpui::App;
-use gpui::ElementId;
-use gpui::FontWeight;
-use gpui::HighlightStyle;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::MouseButton;
-use gpui::ParentElement;
-use gpui::RenderOnce;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::Styled;
-use gpui::StyledText;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
-use std::ops::Range;
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
+
+use gpui::{
+    AnyElement, App, ElementId, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    Window, div, prelude::*,
+};
+
+use crate::{
+    primitives::{Disclosure, Icon, IconName},
+    theme::{ActiveTheme, IconSize, Radius, TextSize},
+    typography::format,
+};
 
 /// A line that matched: its number, its text, and where in it the matches lie.
 #[derive(Clone, Debug, PartialEq)]

@@ -1,29 +1,21 @@
-use super::cursor::Selection;
-use super::gutter::Cell;
-use super::layout::stack;
-use super::state::CodeEditor;
-use super::state::CursorShape;
-use crate::charts::tint;
-use crate::theme::ActiveTheme;
-use crate::theme::Radius;
-use gpui::AnyElement;
-use gpui::Context;
-use gpui::FontWeight;
-use gpui::HighlightStyle;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::MouseButton;
-use gpui::MouseDownEvent;
-use gpui::MouseMoveEvent;
-use gpui::ParentElement;
-use gpui::Stateful;
-use gpui::Styled;
-use gpui::StyledText;
-use gpui::UnderlineStyle;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
 use std::ops::Range;
+
+use gpui::{
+    AnyElement, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Stateful, Styled, StyledText, UnderlineStyle,
+    Window, canvas, div, prelude::*,
+};
+
+use super::{
+    cursor::Selection,
+    gutter::Cell,
+    layout::{Shown, stack},
+    measure::Measured,
+    state::{CodeEditor, CursorShape},
+};
+use crate::{
+    charts::tint,
+    theme::{ActiveTheme, Radius},
+};
 
 impl CodeEditor {
     /// A line's own styles: syntax colors, rainbow brackets, problems, washes, matches and the matched pair.
@@ -77,9 +69,22 @@ impl CodeEditor {
         stack(spans)
     }
 
+    /// The drawn column a line's leading whitespace ends at, with tab stops.
+    pub(super) fn indent_column(&self, line: usize) -> usize {
+        let mut column = 0;
+        for ch in self.buffer.line(line).chars() {
+            match ch {
+                ' ' => column += 1,
+                '\t' => column += self.options.tab - column % self.options.tab,
+                _ => break,
+            }
+        }
+        column
+    }
+
     /// The columns guides stand at on a line: every tab stop inside its indent, or the next line's when it is blank.
     fn guides(&self, line: usize) -> Vec<usize> {
-        let indent = (line..self.buffer.lines()).find(|at| !self.buffer.line(*at).trim().is_empty()).map_or(0, |at| self.buffer.indent(at));
+        let indent = (line..self.buffer.lines()).find(|at| !self.buffer.line(*at).trim().is_empty()).map_or(0, |at| self.indent_column(at));
         (0..indent).step_by(self.options.tab).collect()
     }
 
@@ -95,13 +100,15 @@ impl CodeEditor {
             while let Some((_, words, _)) = note.next_if(|(place, ..)| *place <= at) {
                 out.push_str(words);
             }
-            let column = out.chars().count();
             match ch {
                 ' ' | '\t' => {
                     hide.push((start..out.len(), hidden));
-                    out.push(if ch == ' ' { '·' } else { '→' });
-                    if ch == '\t' {
-                        out.extend(std::iter::repeat_n(' ', self.options.tab - column % self.options.tab - 1));
+                    if ch == ' ' {
+                        out.push('·');
+                    } else {
+                        let width = self.options.tab - out.chars().count() % self.options.tab;
+                        out.push('→');
+                        out.extend(std::iter::repeat_n(' ', width - 1));
                     }
                 }
                 _ => {
@@ -114,16 +121,37 @@ impl CodeEditor {
         StyledText::new(out).with_highlights(hide)
     }
 
-    pub(crate) fn line_row(&self, base: Stateful<gpui::Div>, row: usize, line: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Row `row` of `line`: the shown columns from `piece`'s start to its end, or to the line's end.
+    pub(crate) fn line_row(&self, base: Stateful<gpui::Div>, row: usize, line: usize, piece: (usize, Option<usize>), window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let colors = theme.colors.clone();
         let (advance, height) = (self.frame.advance, self.frame.line);
+        let scrolled = match self.frame.wrap {
+            true => Pixels::ZERO,
+            false => self.scroll_handle().offset().x,
+        };
         let text = self.row_text(line);
         let range = self.row_range(line);
-        let (shown, measured) = self.measured(line, window, cx);
-        // Everything drawn over the code shares its scroll, inside the fixed clip.
-        let scrolled = self.scroll_handle().offset().x;
-        let x = |column: usize| advance + scrolled + measured.x(column);
+        let shown = Shown::new(text, self.notes(line, cx), self.styles(line, cx)).with_tabs(self.options.tab);
+        let family = self.options.font_family.clone().unwrap_or_else(|| theme.mono_family.clone());
+        let weight = self.options.font_weight.unwrap_or(gpui::FontWeight::NORMAL);
+        let measured = Measured::new(&shown, family, self.metrics.size, weight, advance, window);
+        let count = shown.text.chars().count();
+        let piece = piece.0..piece.1.unwrap_or(count);
+        let (first, last) = (piece.start == 0, piece.end == count);
+        let shift = measured.x(piece.start);
+        // Text where the line's one layout puts it, from the piece's start; rulers and guides on grid.
+        let x = |column: usize| advance + scrolled + measured.x(column) - shift;
+        // A piece shows its stretch of the whole line; a first or last piece keeps the open edge.
+        let from = if first { Pixels::ZERO } else { advance };
+        let clip = || {
+            let clip = div().absolute().top_0().left(from).h(height).overflow_hidden();
+            match last {
+                true => clip.right_0(),
+                false => clip.w(x(piece.end) - from),
+            }
+        };
+        let laid = || div().absolute().top_0().left(advance + scrolled - shift - from).h(height).line_height(height).whitespace_nowrap();
         let grid = |column: usize| advance * (column + 1) as f32 + scrolled;
         let focused = self.focus.is_focused(window);
         let primary = self.primary();
@@ -137,8 +165,11 @@ impl CodeEditor {
             let start = if span.start <= range.start { 0 } else { column_of(span.start) };
             let past = span.end > range.end;
             let end = if past { column_of(range.end) + 1 } else { column_of(span.end) };
+            let start = start.max(piece.start);
+            let end = if last { end } else { end.min(piece.end) };
             (end > start).then(|| {
                 div()
+                    .debug_selector(move || format!("editor-wash-{row}"))
                     .absolute()
                     .top_0()
                     .left(x(start))
@@ -155,9 +186,9 @@ impl CodeEditor {
                 let at = self.buffer.line_of(primary.head);
                 *header < at && at <= *end
             })
-            .map(|(header, _)| self.buffer.indent(*header))
+            .map(|(header, _)| self.indent_column(*header))
             .next_back();
-        let guides = if self.options.guides { self.guides(line) } else { Default::default() };
+        let guides = if self.options.guides && first { self.guides(line) } else { Default::default() };
         let rulers = self
             .options
             .rulers
@@ -180,8 +211,12 @@ impl CodeEditor {
             .filter(|selection| self.buffer.line_of(selection.head) == line)
             .filter(|_| self.options.show_caret && focused && self.caret_on)
             .map(|selection| {
-                let column = column_of(selection.head);
-                let (left, wide) = (x(column), x(column + 1) - x(column));
+                let at = self.buffer.point(selection.head).1.min(text.len());
+                (shown.column(text, at), shown.column(text, at + 1))
+            })
+            .filter(|(column, _)| piece.contains(column) || (last && *column == piece.end))
+            .map(|(column, next)| {
+                let (left, wide) = (x(column), x(next) - x(column));
                 let caret = theme.caret_width().to_pixels(window.rem_size());
                 let mark = div().absolute().left(left);
                 match self.options.cursor {
@@ -190,25 +225,17 @@ impl CodeEditor {
                     CursorShape::Underline => mark.top(height - caret * 1.5).w(wide).h(caret * 1.5).bg(colors.focus),
                 }
             });
-        let dots = self.options.whitespace.then(|| {
-            div()
-                .absolute()
-                .top_0()
-                .left(x(0))
-                .w(measured.width() + advance)
-                .h(height)
-                .line_height(height)
-                .whitespace_nowrap()
-                .text_color(colors.fg_subtle.opacity(0.6))
-                .child(self.whitespace(line, cx))
-        });
-        let folded = self.folded.contains(&line).then(|| {
+        let dots = self
+            .options
+            .whitespace
+            .then(|| clip().child(laid().text_color(colors.fg_subtle.opacity(0.6)).child(self.whitespace(line, cx))));
+        let folded = (last && self.folded.contains(&line)).then(|| {
             let entity = cx.entity();
             div()
                 .id(("unfold", line))
                 .absolute()
                 .top_0()
-                .left(x(shown.text.chars().count() + 1))
+                .left(x(count + 1))
                 .h(height)
                 .flex()
                 .items_center()
@@ -228,7 +255,9 @@ impl CodeEditor {
                 })
         });
         let added = self.marks.hunks.iter().any(|hunk| (hunk.line..hunk.line + hunk.added).contains(&line));
-        let left = x(0);
+        let entity = cx.entity();
+        let left = x(piece.start);
+        let cap = (piece.start, (!last).then_some(piece.end));
         let code = div()
             .id(("code", row))
             .relative()
@@ -242,33 +271,50 @@ impl CodeEditor {
             .children(guides)
             .children(rulers)
             .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(left)
-                    .w(measured.width() + advance)
-                    .h(height)
-                    .line_height(height)
-                    .whitespace_nowrap()
-                    .text_color(colors.syntax.variable)
-                    .child(StyledText::new(shown.text.clone()).with_highlights(shown.styles.clone())),
+                clip().child(
+                    laid()
+                        .debug_selector(move || format!("editor-text-{row}"))
+                        .text_color(colors.syntax.variable)
+                        .child(StyledText::new(shown.text.clone()).with_highlights(shown.styles.clone())),
+                ),
             )
             .children(dots)
             .children(folded)
             .children(carets)
-            .on_mouse_down(MouseButton::Left, cx.listener(move |editor, event: &MouseDownEvent, window, cx| editor.press(line, event, window, cx)))
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        let origin = bounds.origin.x + left;
+                        entity.update(cx, |editor, _| {
+                            if editor.metrics.left != origin {
+                                editor.metrics.left = origin;
+                            }
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |editor, event: &MouseDownEvent, window, cx| editor.press(line, cap, event, window, cx)),
+            )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |editor, event: &MouseDownEvent, window, cx| editor.secondary_press(line, event, window, cx)),
+                cx.listener(move |editor, event: &MouseDownEvent, window, cx| editor.secondary_press(line, cap, event, window, cx)),
             )
-            .on_mouse_move(cx.listener(move |editor, event: &MouseMoveEvent, window, cx| editor.drag(line, event, window, cx)));
-        base.child(self.gutter(Cell::Line(line), row, cx)).child(code).into_any_element()
+            .on_mouse_move(cx.listener(move |editor, event: &MouseMoveEvent, window, cx| editor.drag(line, cap, event, window, cx)));
+        let cell = if first { Cell::Line(line) } else { Cell::Blank };
+        base.child(self.gutter(cell, row, cx)).child(code).into_any_element()
     }
 
     /// A press on a line: one caret, a word on a double press, the line on a triple; Shift extends, Alt adds a caret.
-    pub(crate) fn press(&mut self, line: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn press(&mut self, line: usize, piece: (usize, Option<usize>), event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        let Some(at) = self.offset_in(line, event.position.x, window, cx) else {
+        let Some(at) = self.offset_in(line, piece, event.position.x, window, cx) else {
             return;
         };
         let chosen = match event.click_count {
@@ -301,9 +347,9 @@ impl CodeEditor {
     }
 
     /// A right press keeps a selection it lands in.
-    pub(crate) fn secondary_press(&mut self, line: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn secondary_press(&mut self, line: usize, piece: (usize, Option<usize>), event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        let Some(at) = self.offset_in(line, event.position.x, window, cx) else {
+        let Some(at) = self.offset_in(line, piece, event.position.x, window, cx) else {
             return;
         };
         let held = (self.selections.iter()).any(|selection| {
@@ -316,11 +362,11 @@ impl CodeEditor {
     }
 
     /// A drag over a line stretches the primary selection to where the pointer is.
-    pub(crate) fn drag(&mut self, line: usize, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn drag(&mut self, line: usize, piece: (usize, Option<usize>), event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.dragging || !event.dragging() {
             return;
         }
-        let Some(at) = self.offset_in(line, event.position.x, window, cx) else {
+        let Some(at) = self.offset_in(line, piece, event.position.x, window, cx) else {
             return;
         };
         let mut all = self.selections.clone();

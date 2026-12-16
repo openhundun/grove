@@ -165,7 +165,6 @@ fn scrolled_wide_tabbed_text_keeps_pointer_selection_and_ime_aligned(cx: &mut Te
     let text = format!("{prefix}\t测😄e\u{301}XYZ");
     let (_, editor, cx) = boxed(text.clone(), cx);
     editor.update_in(cx, |editor, window, cx| {
-        // Preview readers can navigate and select without an insertion caret.
         editor.options.show_caret = false;
         editor.set_read_only(true, cx);
         window.focus(&editor.focus.clone(), cx);
@@ -188,8 +187,8 @@ fn scrolled_wide_tabbed_text_keeps_pointer_selection_and_ime_aligned(cx: &mut Te
         let b = editor.bounds_for_range(to_utf16..to_utf16, Bounds::default(), window, cx).unwrap();
         let y = a.origin.y + editor.metrics.line / 2.0;
         assert_eq!(editor.character_index_for_point(point(a.origin.x, y), window, cx), Some(from_utf16));
-        assert_eq!(editor.offset_in(0, a.origin.x, window, cx), Some(from));
-        assert_eq!(editor.offset_in(0, b.origin.x, window, cx), Some(to));
+        assert_eq!(editor.offset_in(0, (0, None), a.origin.x, window, cx), Some(from));
+        assert_eq!(editor.offset_in(0, (0, None), b.origin.x, window, cx), Some(to));
         (a.origin.x, b.origin.x, y)
     });
     cx.simulate_mouse_down(point(start, y), gpui::MouseButton::Left, gpui::Modifiers::none());
@@ -203,4 +202,29 @@ fn scrolled_wide_tabbed_text_keeps_pointer_selection_and_ime_aligned(cx: &mut Te
         editor.copy(cx);
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some("测😄".to_string()));
     });
+}
+
+#[gpui::test]
+fn soft_wrap_turns_off_horizontal_scroll_and_restores_it(cx: &mut TestAppContext) {
+    let text = format!("{}END", "a".repeat(500));
+    let (_, editor, cx) = boxed(text, cx);
+    let handle = editor.read_with(cx, |editor, _| editor.scroll_handle());
+    assert!(handle.max_offset().x > px(1000.0));
+    editor.update(cx, |_, cx| {
+        handle.set_offset(point(-handle.max_offset().x, Pixels::ZERO));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(handle.offset().x < Pixels::ZERO);
+    editor.update(cx, |editor, cx| editor.set_soft_wrap(true, cx));
+    draw(cx);
+    assert_eq!(handle.offset().x, Pixels::ZERO);
+    assert_eq!(handle.max_offset().x, Pixels::ZERO);
+    editor.update(cx, |editor, cx| {
+        assert!(editor.frame.rows.iter().any(|row| matches!(row, Row::Wrap(..))));
+        editor.set_soft_wrap(false, cx);
+    });
+    draw(cx);
+    assert_eq!(handle.offset().x, Pixels::ZERO);
+    assert!(handle.max_offset().x > px(1000.0));
 }

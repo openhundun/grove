@@ -1,38 +1,15 @@
-use super::super::DiffLayout;
-use super::super::DiffViewer;
-use crate::theme::ActiveTheme;
-use crate::theme::Mode;
-use crate::theme::Palette;
-use crate::theme::Theme;
-use gpui::Bounds;
-use gpui::Context;
-use gpui::DevicePixels;
-use gpui::Font;
-use gpui::FontId;
-use gpui::FontMetrics;
-use gpui::FontRun;
-use gpui::GlyphId;
-use gpui::Hsla;
-use gpui::IntoElement;
-use gpui::LineLayout;
-use gpui::NoopTextSystem;
-use gpui::ParentElement;
-use gpui::Pixels;
-use gpui::PlatformTextSystem;
-use gpui::Render;
-use gpui::RenderGlyphParams;
-use gpui::Size;
-use gpui::Styled;
-use gpui::TestAppContext;
-use gpui::TestDispatcher;
-use gpui::TextRenderingMode;
-use gpui::Window;
-use gpui::div;
-use gpui::hsla;
-use gpui::px;
-use std::borrow::Cow;
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex},
+};
+
+use gpui::{
+    Bounds, Context, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla, IntoElement, LineLayout, NoopTextSystem, ParentElement, Pixels, PlatformTextSystem, Render, RenderGlyphParams,
+    Size, Styled, TestAppContext, TestDispatcher, TextRenderingMode, Window, div, hsla, px,
+};
+
+use super::super::{DiffLayout, DiffViewer};
+use crate::theme::{ActiveTheme, Mode, Palette, Theme};
 
 /// Gpui's test text, keeping each drawn glyph's color.
 #[derive(Default)]

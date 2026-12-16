@@ -1,24 +1,12 @@
-use super::chat::InlineChat;
-use super::gutter::Cell;
-use super::layout::CHAT_ROWS;
-use super::layout::Row;
-use super::layout::Shown;
-use super::state::CodeEditor;
-use super::state::EditorEvent;
-use crate::theme::ActiveTheme;
-use crate::theme::TextSize;
-use gpui::AnyElement;
-use gpui::Context;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::MouseButton;
-use gpui::ParentElement;
-use gpui::Stateful;
-use gpui::Styled;
-use gpui::StyledText;
-use gpui::Window;
-use gpui::div;
-use gpui::prelude::*;
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Stateful, Styled, StyledText, Window, div, prelude::*};
+
+use super::{
+    chat::InlineChat,
+    gutter::Cell,
+    layout::{CHAT_ROWS, Row, Shown},
+    state::{CodeEditor, EditorEvent},
+};
+use crate::theme::{ActiveTheme, TextSize};
 
 /// How far a faded line recedes.
 const FADED: f32 = 0.35;
@@ -26,25 +14,39 @@ const FADED: f32 = 0.35;
 impl CodeEditor {
     /// Row `ix` as the list draws it.
     pub(crate) fn row(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let handle = self.scroll_handle();
-        // UniformList shifts the entire item. Undo that for the viewport and gutter;
-        // each code layer applies the shared offset inside its own fixed clip.
-        let base = div().id(("editor-row", ix)).absolute().left(-handle.offset().x).w(handle.bounds().size.width).h(self.frame.line).flex();
+        let base = match self.frame.wrap {
+            true => div().id(("editor-row", ix)).w_full().h(self.frame.line).flex(),
+            false => {
+                let handle = self.scroll_handle();
+                div().id(("editor-row", ix)).absolute().left(-handle.offset().x).w(handle.bounds().size.width).h(self.frame.line).flex()
+            }
+        };
         let caret = self.buffer.line_of(self.primary().head);
         let base = match self.frame.rows[ix] {
             Row::Line(line) => base.debug_selector(move || format!("editor-line-{line}")),
             _ => base,
         };
         let row = match self.frame.rows[ix] {
-            Row::Line(line) if self.options.focus_line && line != caret => self.line_row(base.opacity(FADED), ix, line, window, cx),
-            Row::Line(line) => self.line_row(base, ix, line, window, cx),
+            Row::Line(_) | Row::Wrap(..) => {
+                let Some((line, start, end)) = self.piece(ix) else {
+                    return base.into_any_element();
+                };
+                let base = match self.options.focus_line && line != caret {
+                    true => base.opacity(FADED),
+                    false => base,
+                };
+                self.line_row(base, ix, line, (start, end), window, cx)
+            }
             Row::Lens(at) => self.lens_row(base, ix, at, cx),
             Row::Removed(hunk, at) => self.removed_row(base, ix, hunk, at, cx),
             Row::Ghost(at) => self.ghost_row(base, ix, at, cx),
             Row::Chat(at) => self.chat_row(base, ix, at, cx),
             Row::Room => base.into_any_element(),
         };
-        div().relative().w_full().min_w(self.content_width()).h(self.frame.line).child(row).into_any_element()
+        match self.frame.wrap {
+            true => row,
+            false => div().relative().w_full().min_w(self.content_width()).h(self.frame.line).child(row).into_any_element(),
+        }
     }
 
     fn lens_row(&self, base: Stateful<gpui::Div>, ix: usize, at: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -52,7 +54,7 @@ impl CodeEditor {
         let theme = cx.theme();
         let colors = theme.colors.clone();
         let lens = &self.marks.lenses[at];
-        let indent = self.buffer.indent(lens.line);
+        let indent = self.indent_column(lens.line);
         let items = lens.items.iter().enumerate().map(|(item, words)| {
             let line = lens.line;
             div()
@@ -92,9 +94,24 @@ impl CodeEditor {
     fn removed_row(&self, base: Stateful<gpui::Div>, ix: usize, hunk: usize, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let shown = Shown::new(&self.marks.hunks[hunk].removed[at], Vec::new(), Vec::new()).with_tabs(self.options.tab);
-        base.child(self.gutter(Cell::Removed, ix, cx))
-            .child(
-                div().flex_1().min_w_0().h_full().overflow_hidden().bg(colors.danger.opacity(0.08)).child(
+        let content = match self.frame.wrap {
+            true => div()
+                .flex_1()
+                .h_full()
+                .pl(self.frame.advance)
+                .bg(colors.danger.opacity(0.08))
+                .line_height(self.frame.line)
+                .whitespace_nowrap()
+                .text_color(colors.fg_muted)
+                .child(shown.text)
+                .into_any_element(),
+            false => div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_hidden()
+                .bg(colors.danger.opacity(0.08))
+                .child(
                     div()
                         .relative()
                         .left(self.frame.advance + self.scroll_handle().offset().x)
@@ -102,29 +119,41 @@ impl CodeEditor {
                         .line_height(self.frame.line)
                         .whitespace_nowrap()
                         .text_color(colors.fg_muted)
-                        .child(StyledText::new(shown.text).with_highlights(shown.styles)),
-                ),
-            )
-            .into_any_element()
+                        .child(shown.text),
+                )
+                .into_any_element(),
+        };
+        base.child(self.gutter(Cell::Removed, ix, cx)).child(content).into_any_element()
     }
 
     fn ghost_row(&self, base: Stateful<gpui::Div>, ix: usize, at: usize, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors.clone();
         let shown = self.ghost_shown(at, cx);
-        base.child(self.gutter(Cell::Blank, ix, cx))
-            .child(
-                div().flex_1().min_w_0().h_full().overflow_hidden().child(
+        let content = match self.frame.wrap {
+            true => div()
+                .flex_1()
+                .flex()
+                .pl(self.frame.advance)
+                .line_height(self.frame.line)
+                .whitespace_nowrap()
+                .child(StyledText::new(shown.text).with_highlights(shown.styles))
+                .into_any_element(),
+            false => div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_hidden()
+                .child(
                     div()
                         .relative()
                         .left(self.frame.advance + self.scroll_handle().offset().x)
                         .w(self.content_width())
                         .line_height(self.frame.line)
                         .whitespace_nowrap()
-                        .text_color(colors.syntax.variable)
                         .child(StyledText::new(shown.text).with_highlights(shown.styles)),
-                ),
-            )
-            .into_any_element()
+                )
+                .into_any_element(),
+        };
+        base.child(self.gutter(Cell::Blank, ix, cx)).child(content).into_any_element()
     }
 
     fn chat_row(&self, base: Stateful<gpui::Div>, ix: usize, at: usize, cx: &mut Context<Self>) -> AnyElement {

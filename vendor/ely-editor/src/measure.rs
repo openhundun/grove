@@ -1,23 +1,14 @@
 //! Where drawn columns fall, as gpui lays them out.
 
-use super::layout::Row;
-use super::layout::Shown;
-use super::state::CodeEditor;
+use std::{collections::BTreeSet, sync::Arc};
+
+use gpui::{Bounds, Context, Font, FontFeatures, FontStyle, FontWeight, HighlightStyle, Hsla, LineLayout, Pixels, SharedString, TextRun, Window, font, px};
+
+use super::{
+    layout::{Row, Shown},
+    state::CodeEditor,
+};
 use crate::theme::ActiveTheme;
-use gpui::Bounds;
-use gpui::Context;
-use gpui::Font;
-use gpui::FontStyle;
-use gpui::HighlightStyle;
-use gpui::Hsla;
-use gpui::LineLayout;
-use gpui::Pixels;
-use gpui::SharedString;
-use gpui::TextRun;
-use gpui::Window;
-use gpui::px;
-use std::collections::BTreeSet;
-use std::sync::Arc;
 
 /// A laid-out line: wide characters keep their own width.
 pub(crate) struct Measured {
@@ -39,8 +30,11 @@ pub(crate) struct Extent {
 }
 
 impl Measured {
-    /// `shown` in the configured base font at `size`, retaining semantic highlights.
-    pub(crate) fn new(shown: &Shown, base: Font, size: Pixels, advance: Pixels, window: &Window) -> Self {
+    /// `shown` in the code font `family` at `size`.
+    pub(crate) fn new(shown: &Shown, family: SharedString, size: Pixels, weight: FontWeight, advance: Pixels, window: &Window) -> Self {
+        let mut base = font(family);
+        base.weight = weight;
+        base.features = FontFeatures::disable_ligatures();
         let run = |len: usize, style: Option<&gpui::HighlightStyle>| {
             let mut font = base.clone();
             if let Some(style) = style {
@@ -120,7 +114,7 @@ impl CodeEditor {
                 Row::Ghost(at) => self.ghost_shown(at, cx),
                 _ => continue,
             };
-            let measured = Measured::new(&shown, font.clone(), self.metrics.size, self.metrics.advance, window);
+            let measured = Measured::new(&shown, font.family.clone(), self.metrics.size, font.weight, self.metrics.advance, window);
             width = width.max(measured.width());
         }
         self.extent = Some(Extent {
@@ -165,12 +159,18 @@ impl CodeEditor {
     pub(crate) fn prepare_scroll(&mut self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let handle = self.scroll_handle();
         let mut offset = handle.offset();
-        // Taffy snaps the measured row width before GPUI rounds its scroll range.
-        let width = window.pixel_snap(self.content_width());
-        let max = (((width - bounds.size.width).max(Pixels::ZERO) * 100.0).round() / 100.0).max(Pixels::ZERO);
-        offset.x = offset.x.clamp(-max, Pixels::ZERO);
         let advance = self.metrics.advance;
-        if self.reveal_x && bounds.size.width > Pixels::ZERO && advance > Pixels::ZERO {
+        let wrap = self.frame.wrap;
+        let max: Pixels = match wrap {
+            true => Pixels::ZERO,
+            false => {
+                // Taffy snaps the measured row width before GPUI rounds its scroll range.
+                let width = window.pixel_snap(self.content_width());
+                (((width - bounds.size.width).max(Pixels::ZERO) * 100.0).round() / 100.0).max(Pixels::ZERO)
+            }
+        };
+        offset.x = offset.x.clamp(-max, Pixels::ZERO);
+        if !wrap && self.reveal_x && bounds.size.width > Pixels::ZERO && advance > Pixels::ZERO {
             let (line, column) = self.buffer.point(self.primary().head);
             let (shown, measured) = self.measured(line, window, cx);
             let column = shown.column(self.row_text(line), column.min(self.row_text(line).chars().count()));
@@ -186,6 +186,8 @@ impl CodeEditor {
             }
             offset.x = offset.x.clamp(-max, Pixels::ZERO);
             self.reveal_x = false;
+        } else if wrap {
+            self.reveal_x = false;
         }
         if handle.offset() != offset {
             handle.set_offset(offset);
@@ -197,7 +199,60 @@ impl CodeEditor {
 
     /// The current code origin, even between an offset change and the next paint.
     pub(crate) fn text_left(&self) -> Pixels {
-        let handle = self.scroll_handle();
-        handle.bounds().origin.x + self.metrics.advance * (self.gutter_columns() + 1) as f32 + handle.offset().x
+        match self.frame.wrap {
+            true => self.metrics.left,
+            false => {
+                let handle = self.scroll_handle();
+                handle.bounds().origin.x + self.metrics.advance * (self.gutter_columns() + 1) as f32 + handle.offset().x
+            }
+        }
     }
+}
+
+/// A place a row may start: a glyph's shown column and x, and whether whitespace ends there.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stop {
+    pub column: usize,
+    pub x: Pixels,
+    pub after_space: bool,
+}
+
+impl Measured {
+    /// The shown columns further rows start at, each row at most `width` wide.
+    pub(crate) fn wraps(&self, width: Pixels) -> Vec<usize> {
+        breaks(&self.stops(), width)
+    }
+
+    /// Each glyph's start as laid out, then the line's end.
+    fn stops(&self) -> Vec<Stop> {
+        let glyphs = self.layout.runs.iter().flat_map(|run| run.glyphs.iter().map(|glyph| (glyph.index, glyph.position.x)));
+        let (mut chars, mut column, mut before) = (self.text.char_indices().peekable(), 0, ' ');
+        let mut stops: Vec<Stop> = Vec::new();
+        for (index, x) in glyphs.chain([(self.text.len(), self.layout.width)]) {
+            while let Some((_, ch)) = chars.next_if(|(at, _)| *at < index) {
+                (column, before) = (column + 1, ch);
+            }
+            if stops.last().is_none_or(|last| last.column < column) {
+                let after_space = column > 0 && before.is_whitespace();
+                stops.push(Stop { column, x, after_space });
+            }
+        }
+        stops
+    }
+}
+
+/// Where further rows start over `stops`: after the row's last whitespace, else at the last glyph that fits; whitespace may hang past `width`.
+pub(crate) fn breaks(stops: &[Stop], width: Pixels) -> Vec<usize> {
+    let (mut starts, mut start, mut space) = (Vec::new(), 0, None);
+    for at in 1..stops.len() {
+        while !stops[at].after_space && stops[at].x - stops[start].x > width && at > start + 1 {
+            let end = space.filter(|space| *space > start).unwrap_or(at - 1);
+            starts.push(stops[end].column);
+            (start, space) = (end, None);
+        }
+        if stops[at].after_space {
+            space = Some(at);
+        }
+    }
+    starts
 }

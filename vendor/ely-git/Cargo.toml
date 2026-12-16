@@ -11,8 +11,8 @@ rust-version = "1.98"
 version      = "0.2.0"
 
 [package.metadata.upstream]
-patch    = "Diff viewer family, pixel size, base weight and line-height builders shape and cache the same fonts they paint; configured line-height defines equal fixed row slots with inset focus borders and full-height backgrounds; Unified uses one two-axis viewport, Split uses two real viewports with bidirectionally linked axes, independently clamped horizontal ranges and per-pane scrollbar chrome, including live typography changes. Folded context has persistent inline Expand/Minimize controls on real hunk headers, explicit unchanged source ranges for trailing/all-unchanged sections, and separate on_open/on_close events. A cached side-aware, one-based custom highlighter receives literal source lines, preserving the default lexer when absent; missing EOF newlines are metadata rendered outside source text, with CRLF bytes preserved."
-revision = "504e21d477a48dd36bdefae1114203e82836419b"
+patch    = "Grove's diff viewer adds shared external scroll handles with linked Split viewports, independently clamped horizontal ranges and per-pane scrollbar chrome; a cached side-aware one-based line highlighter layered under syntax, changed words, find hits and selection; and public visible-line and hunk-row helpers for host find and navigation."
+revision = "051ae8731e765eb2d4d42cf04fa1c9ab04d09a04"
 
 [features]
 test-support = ["ely-core/test-support", "gpui/test-support", "gpui/leak-detection"]

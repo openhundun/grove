@@ -1,73 +1,25 @@
-use super::badges::DiffStat;
-use super::diff::DiffLine;
-use super::diff::LineKind;
-use super::diff::Stretch;
-use super::diff::diff;
-use super::diff::side_numbers;
-use super::rows::Fold;
-use super::rows::Place;
-use super::rows::Shown;
-use super::rows::code_highlighted;
-use super::rows::colors_of;
-use super::rows::shown;
-use super::rows::spoken;
-use super::rows::washes;
-use crate::buttons::Button;
-use crate::buttons::ButtonVariant;
-use crate::buttons::SegmentedControl;
-use crate::forms::Highlight;
-use crate::forms::Syntax;
-use crate::forms::syntax_of;
-use crate::i18n;
-use crate::primitives::IconName;
-use crate::primitives::tab_stop;
-use crate::theme::ActiveTheme;
-use crate::theme::ControlSize;
-use crate::theme::Palette;
-use crate::theme::TextSize;
-use crate::typography::LEADING;
-use gpui::AnyElement;
-use gpui::App;
-use gpui::BorderStyle;
-use gpui::Bounds;
-use gpui::ClipboardItem;
-use gpui::ElementId;
-use gpui::FocusHandle;
-use gpui::FontFeatures;
-use gpui::FontStyle;
-use gpui::FontWeight;
-use gpui::HighlightStyle;
-use gpui::Hsla;
-use gpui::InteractiveElement;
-use gpui::IntoElement;
-use gpui::KeyDownEvent;
-use gpui::ListHorizontalSizingBehavior;
-use gpui::MouseButton;
-use gpui::ParentElement;
-use gpui::Pixels;
-use gpui::RenderOnce;
-use gpui::Role;
-use gpui::SharedString;
-use gpui::StatefulInteractiveElement;
-use gpui::StrikethroughStyle;
-use gpui::Styled;
-use gpui::StyledText;
-use gpui::UniformListScrollHandle;
-use gpui::Window;
-use gpui::canvas;
-use gpui::div;
-use gpui::font;
-use gpui::outline;
-use gpui::point;
-use gpui::prelude::*;
-use gpui::px;
-use gpui::rgba;
-use gpui::size;
-use gpui::svg;
-use gpui::uniform_list;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Bounds, ElementId, FontWeight, InteractiveElement, IntoElement, ListHorizontalSizingBehavior, MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, canvas, div, font, point, prelude::*, px, relative, size, transparent_black, uniform_list,
+};
+
+use super::{
+    badges::DiffStat,
+    diff::{DiffLine, LineKind, Stretch, diff, side_numbers},
+    rows::{Place, Shown, ShownOptions, code, shown, spoken, washes},
+};
+use crate::{
+    buttons::{Button, ButtonVariant, SegmentedControl},
+    forms::{Highlight, Syntax, syntax_of},
+    i18n,
+    primitives::FocusRing,
+    theme::{ActiveTheme, ControlSize, TextSize},
+    typography::{Ellipsis, LEADING, selection},
+};
 
 /// How a diff lays out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,13 +30,26 @@ pub enum DiffLayout {
     Split,
 }
 
-/// The complete source whose one-based line is being painted.
+/// Which side of a diff a text or pane belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffSide {
-    /// The original source, including removed lines.
+    /// The old text (left pane in split layout; removed and kept lines in unified).
     Old,
-    /// The modified source, including added lines.
+    /// The new text (right pane in split layout; added and kept lines in unified).
     New,
+}
+
+/// One search hit in the old or new text of a diff.
+#[derive(Clone, Debug)]
+pub struct FindSpan {
+    /// Side whose text holds the hit (`Old` matches only the left pane in split; in unified, kept lines match either side).
+    pub side: DiffSide,
+    /// 1-based line number in that side's text, matching `DiffLine::old` / `DiffLine::new`.
+    pub line: usize,
+    /// Byte range in that line's text; a reversed, out-of-bounds, or mid-character range is logged and skipped.
+    pub range: Range<usize>,
+    /// Whether this is the active hit the host stepped to, washed over other hits and under selection.
+    pub current: bool,
 }
 
 /// Unchanged lines kept around each change.
@@ -94,111 +59,14 @@ type OnIndex = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type OnLayout = Rc<dyn Fn(DiffLayout, &mut Window, &mut App)>;
 type OnLine = Rc<dyn Fn(Place, bool, &mut Window, &mut App)>;
 type Scrollbars = Rc<dyn Fn(&UniformListScrollHandle, &mut Window, &mut App) -> AnyElement>;
-type LineHighlighter = dyn Fn(DiffSide, usize, &str, &App) -> Vec<(Range<usize>, Highlight)>;
+
+/// A side-aware painter for one source line; prepared once per stretches identity.
+pub(super) type LineHighlighter = dyn Fn(DiffSide, usize, &str, &App) -> Vec<(Range<usize>, Highlight)>;
 type PrepareHighlighter = Rc<dyn Fn(&[Stretch]) -> Rc<LineHighlighter>>;
 
 struct PreparedHighlighter {
     stretches: Rc<Vec<Stretch>>,
     paint: Rc<LineHighlighter>,
-}
-
-/// A pointer's place in the shown rows: one row and a character column inside it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct DiffPoint {
-    row: usize,
-    column: usize,
-}
-
-/// Text the pointer picked in one pane, kept between frames so read-only text can be copied.
-#[derive(Clone, Default)]
-struct DiffSelection {
-    /// 0 unified, 1 the old Split pane, 2 the new Split pane.
-    pane: Option<usize>,
-    anchor: Option<DiffPoint>,
-    head: Option<DiffPoint>,
-    dragging: bool,
-}
-
-impl DiffSelection {
-    fn range(&self) -> Option<(usize, DiffPoint, DiffPoint)> {
-        let (pane, anchor, head) = (self.pane?, self.anchor?, self.head?);
-        Some(if (anchor.row, anchor.column) <= (head.row, head.column) {
-            (pane, anchor, head)
-        } else {
-            (pane, head, anchor)
-        })
-    }
-
-    /// Whether a whole shown row carries at least one picked character.
-    fn contains(&self, pane: usize, row: usize) -> bool {
-        self.range().is_some_and(|(picked, start, end)| picked == pane && (start.row..=end.row).contains(&row))
-    }
-
-    /// The character columns picked on one row, when the row belongs to the selection.
-    fn columns(&self, pane: usize, row: usize, len: usize) -> Option<(usize, usize)> {
-        let (picked, start, end) = self.range()?;
-        if picked != pane || row < start.row || row > end.row {
-            return None;
-        }
-        let from = if row == start.row { start.column.min(len) } else { 0 };
-        let to = if row == end.row { end.column.min(len) } else { len };
-        (from < to).then_some((from, to))
-    }
-
-    /// The picked characters as text, old side on the left pane and new side on the right.
-    fn text(&self, rows: &[Shown], layout: DiffLayout) -> String {
-        let Some((pane, start, end)) = self.range() else { return String::new() };
-        let mut text = String::new();
-        for row in start.row..=end.row {
-            let Some(line) = row_line(rows, layout, pane, row) else { continue };
-            let chars: Vec<char> = line.text.chars().collect();
-            let from = if row == start.row { start.column.min(chars.len()) } else { 0 };
-            let to = if row == end.row { end.column.min(chars.len()) } else { chars.len() };
-            if from < to {
-                text.extend(&chars[from..to]);
-            }
-            text.push('\n');
-        }
-        text
-    }
-}
-
-/// The text one shown row contributes to a pane, as the cursor's side reads it.
-fn row_line<'a>(rows: &'a [Shown], layout: DiffLayout, pane: usize, row: usize) -> Option<&'a DiffLine> {
-    match (layout, rows.get(row)?, pane) {
-        (DiffLayout::Unified, Shown::Line(_, line), 0) => Some(line),
-        (DiffLayout::Split, Shown::Pair(left, _), 1) => left.as_ref().map(|(_, line)| line),
-        (DiffLayout::Split, Shown::Pair(_, right), 2) => right.as_ref().map(|(_, line)| line),
-        _ => None,
-    }
-}
-
-/// The focus and selection a diff keeps; selection is its own state, not the owner's picked lines.
-struct DiffSelectionState {
-    focus: FocusHandle,
-    selection: DiffSelection,
-    path: SharedString,
-    layout: DiffLayout,
-    open: Vec<usize>,
-}
-
-impl DiffSelectionState {
-    fn new(path: SharedString, layout: DiffLayout, open: Vec<usize>, focus: FocusHandle) -> Self {
-        Self { focus, selection: DiffSelection::default(), path, layout, open }
-    }
-}
-
-/// One search hit inside a shown diff row.
-#[derive(Clone, Debug)]
-pub struct FindSpan {
-    /// Shown row index in the uniform list.
-    pub row: usize,
-    /// Split side the range belongs to; `None` in Unified layout.
-    pub pane: Option<DiffSide>,
-    /// Byte range in that pane's line text.
-    pub range: Range<usize>,
-    /// Whether this is the hit the owner currently landed on.
-    pub current: bool,
 }
 
 /// Persistent diff viewports: Split links both axes, clamping each pane to its own range.
@@ -257,7 +125,6 @@ impl DiffScrollHandle {
         self.0.last.set(applied);
     }
 }
-
 #[derive(Default)]
 struct DiffScrollState {
     scroll: DiffScrollHandle,
@@ -265,23 +132,23 @@ struct DiffScrollState {
     measured: Option<MeasuredDiff>,
     highlighter: Option<PreparedHighlighter>,
 }
-
 struct MeasuredDiff {
     stretches: Rc<Vec<Stretch>>,
     family: SharedString,
     size: Pixels,
-    weight: FontWeight,
+    weight: Option<FontWeight>,
     line_height: f32,
     syntax: Option<&'static Syntax>,
     highlighter: Option<Rc<LineHighlighter>>,
     layout: DiffLayout,
     open: Vec<usize>,
-    fold_controls: bool,
-    hunk_headers: bool,
+    closable: bool,
+    notes: bool,
+    folds: bool,
+    headers: bool,
     code: [Pixels; 3],
     header: Pixels,
 }
-
 fn text_width(text: impl IntoElement, family: SharedString, font_size: Pixels, weight: FontWeight, window: &mut Window, cx: &mut App) -> Pixels {
     div()
         .font_family(family)
@@ -293,135 +160,27 @@ fn text_width(text: impl IntoElement, family: SharedString, font_size: Pixels, w
         .layout_as_root(size(gpui::AvailableSpace::MaxContent, gpui::AvailableSpace::MaxContent), window, cx)
         .width
 }
-
 fn content_width(viewport: Pixels, code: Pixels, header: Pixels, fixed: Pixels) -> Pixels {
     viewport.max(fixed + code).max(header)
 }
-
-/// Focus borders paint inside the fixed row slot without taking space from its line box.
-fn focus_frame(focus: FocusHandle, color: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            if focus.is_focused(window) {
-                window.paint_quad(outline(bounds, color, BorderStyle::Solid));
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
-}
-
-fn code_view(
-    line: &DiffLine,
-    side: DiffSide,
-    colors: &Palette,
-    syntax: Option<&Syntax>,
-    highlighter: Option<&LineHighlighter>,
-    selection: Option<Range<usize>>,
-    row: usize,
-    find: &[FindSpan],
-    cx: &App,
-) -> gpui::Div {
-    let number = match side {
-        DiffSide::Old => line.old,
-        DiffSide::New => line.new,
-    };
-    let mut style_list = match (highlighter, number) {
-        (Some(highlight), Some(number)) => {
-            let thickness = cx.theme().underline_thickness();
-            highlight(side, number, &line.text, cx)
-                .into_iter()
-                .map(|(range, highlight)| {
-                    (
-                        range,
-                        HighlightStyle {
-                            color: Some(highlight.color),
-                            background_color: highlight.background,
-                            font_weight: highlight.weight,
-                            font_style: highlight.italic.then_some(FontStyle::Italic),
-                            strikethrough: highlight.strike.then_some(StrikethroughStyle { thickness, color: Some(highlight.color) }),
-                            ..Default::default()
-                        },
-                    )
-                })
-                .collect()
-        }
-        _ => colors_of(&line.text, syntax, cx),
-    };
-    // The picked characters are washed on their real glyph run, so CJK widths match the text.
-    if let Some(range) = selection {
-        style_list.push((range, HighlightStyle { background_color: Some(rgba(0x3772bb66).into()), ..Default::default() }));
-    }
-    for span in find.iter().filter(|span| span.row == row && (span.pane.is_none() || span.pane == Some(side))) {
-        let color = if span.current { rgba(0xff9f0a88) } else { rgba(0xffd60a55) };
-        style_list.push((span.range.clone(), HighlightStyle { background_color: Some(color.into()), ..Default::default() }));
-    }
-    let text: StyledText = code_highlighted(line, colors, style_list);
-    div().flex().items_center().whitespace_nowrap().child(text).children(line.no_newline.then(|| {
-        div()
-            .id(("no-newline", line.old.unwrap_or(0) + line.new.unwrap_or(0)))
-            .pl_2()
-            .text_color(colors.fg_subtle)
-            .role(Role::Label)
-            .aria_label("No newline at end of file")
-            .child("⟵ No newline at end of file")
-    }))
-}
-
-/// The selected character columns as a byte range in the row's text.
-fn selected_bytes(selection: &DiffSelection, pane: usize, row: usize, text: &str) -> Option<Range<usize>> {
-    let (from, to) = selection.columns(pane, row, text.chars().count())?;
-    let byte_at = |index: usize| text.char_indices().nth(index).map_or(text.len(), |(at, _)| at);
-    Some(byte_at(from)..byte_at(to))
-}
-
 fn unified_side(line: &DiffLine) -> DiffSide {
     if line.kind == LineKind::Removed { DiffSide::Old } else { DiffSide::New }
 }
-
-fn fold_control(id: &ElementId, fold: &Fold, on_open: &Option<OnIndex>, on_close: &Option<OnIndex>, height: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
-    let colors = &cx.theme().colors;
-    let own = ElementId::from((id.clone(), format!("fold-{}", fold.stretch)));
-    let label: SharedString = format!("{} {}", if fold.expanded { "Collapse" } else { "Expand" }, fold.description).into();
-    let run = if fold.expanded { on_close.clone() } else { on_open.clone() };
-    let selector = format!("diff-fold-{}", fold.stretch);
-    div()
-        .id(own.clone())
-        .debug_selector(move || selector)
-        .flex_none()
-        .w(px(24.0))
-        .h(height)
-        .flex()
-        .items_center()
-        .justify_center()
-        .role(if run.is_some() { Role::Button } else { Role::Label })
-        .aria_label(label)
-        .aria_expanded(fold.expanded)
-        .child(
-            svg()
-                .data(if fold.expanded { IconName::Minimize2.svg() } else { IconName::ChevronsUpDown.svg() })
-                // The fold control uses the same 12 px glyph box as the other icons.
-                .size(px(12.))
-                .flex_none()
-                .text_color(colors.fg_muted),
-        )
-        .when_some(run, |button, run| {
-            let stretch = fold.stretch;
-            let focus = tab_stop((own, "focus").into(), true, window, cx);
-            button
-                .relative()
-                .tab_index(0)
-                .track_focus(&focus)
-                .child(focus_frame(focus, cx.theme().colors.focus))
-                .cursor_pointer()
-                .hover(|button| button.bg(cx.theme().colors.hover))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |_, window, cx| run(stretch, window, cx))
-        })
-        .into_any_element()
+fn measure_line(
+    line: &DiffLine,
+    side: DiffSide,
+    colors: &crate::theme::Palette,
+    syntax: Option<&Syntax>,
+    highlighter: Option<&LineHighlighter>,
+    family: SharedString,
+    font_size: Pixels,
+    weight: FontWeight,
+    window: &mut Window,
+    cx: &mut App,
+) -> Pixels {
+    let text = code(line, colors, syntax, highlighter.map(|paint| (paint, side)), Range::default(), (&[], None), cx);
+    text_width(div().whitespace_nowrap().child(text), family, font_size, weight, window, cx)
 }
-
 /// A file's changes, unified or split; fills its box.
 ///
 /// ```
@@ -441,13 +200,7 @@ pub struct DiffViewer {
     highlighter: Option<PrepareHighlighter>,
     stat: (usize, usize),
     layout: DiffLayout,
-    font_family: Option<SharedString>,
-    font_size: Option<f32>,
-    font_weight: FontWeight,
-    line_height: Option<f32>,
     open: Vec<usize>,
-    fold_controls: bool,
-    hunk_headers: bool,
     on_open: Option<OnIndex>,
     on_close: Option<OnIndex>,
     on_layout: Option<OnLayout>,
@@ -455,11 +208,17 @@ pub struct DiffViewer {
     selected: Rc<Vec<Place>>,
     on_line: Option<OnLine>,
     hunk_action: Option<(SharedString, OnIndex)>,
+    no_newline_note: bool,
+    fold_controls: bool,
+    hunk_headers: bool,
     find: Rc<Vec<FindSpan>>,
+    font_family: Option<SharedString>,
+    font_size: Option<f32>,
+    font_weight: Option<FontWeight>,
+    line_height: Option<f32>,
     scroll: Option<DiffScrollHandle>,
     scrollbars: Option<Scrollbars>,
 }
-
 impl DiffViewer {
     /// Views the change in `path` from `old` to `new`.
     pub fn new(id: impl Into<ElementId>, path: impl Into<SharedString>, old: &str, new: &str) -> Self {
@@ -472,13 +231,7 @@ impl DiffViewer {
             highlighter: None,
             stat: super::diff::stat(old, new),
             layout: DiffLayout::Unified,
-            font_family: None,
-            font_size: None,
-            font_weight: FontWeight::NORMAL,
-            line_height: None,
             open: Vec::new(),
-            fold_controls: true,
-            hunk_headers: true,
             on_open: None,
             on_close: None,
             on_layout: None,
@@ -486,7 +239,14 @@ impl DiffViewer {
             selected: Rc::default(),
             on_line: None,
             hunk_action: None,
+            no_newline_note: true,
+            fold_controls: true,
+            hunk_headers: true,
             find: Rc::default(),
+            font_family: None,
+            font_size: None,
+            font_weight: None,
+            line_height: None,
             scroll: None,
             scrollbars: None,
         }
@@ -508,13 +268,13 @@ impl DiffViewer {
             });
         Self { stretches, stat, ..Self::new(id, path, "", "") }
     }
-
     /// Prepares an immutable source-aware highlighter once per stretches identity.
     ///
     /// The painter receives the actual side, its one-based source line, and literal
-    /// line text. Split paints unchanged lines for each side; Unified uses New.
-    /// Returning no spans leaves that line plain; omitting this builder retains
-    /// the file's existing lexer. The preparation includes every folded line.
+    /// line text. Split paints unchanged lines for each side; Unified paints removed
+    /// lines from Old and kept or added lines from New. Returning no spans leaves
+    /// that line plain; omitting this builder retains the file's existing lexer.
+    /// The preparation includes every folded line.
     pub fn highlighter<H>(mut self, prepare: impl Fn(&[Stretch]) -> H + 'static) -> Self
     where
         H: Fn(DiffSide, usize, &str, &App) -> Vec<(Range<usize>, Highlight)> + 'static,
@@ -522,126 +282,156 @@ impl DiffViewer {
         self.highlighter = Some(Rc::new(move |stretches| Rc::new(prepare(stretches))));
         self
     }
-
     /// Changed lines shown as picked.
     pub fn selected(mut self, places: impl IntoIterator<Item = Place>) -> Self {
         self.selected = Rc::new(places.into_iter().collect());
         self
     }
-
     /// Makes changed lines pressable; true when Shift was held.
     pub fn on_line(mut self, handler: impl Fn(Place, bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_line = Some(Rc::new(handler));
         self
     }
-
     /// A button on each hunk header, given its place.
     pub fn hunk_action(mut self, label: impl Into<SharedString>, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.hunk_action = Some((label.into(), Rc::new(handler)));
         self
     }
-
     /// Leaves header, path, counts and layout to the owner.
     pub fn headless(mut self) -> Self {
         self.headless = true;
         self
     }
-
     /// How its lines lay out.
     pub fn layout(mut self, layout: DiffLayout) -> Self {
         self.layout = layout;
         self
     }
-
-    /// The code and gutter font for this viewer, without changing the theme.
+    /// The font for this viewer's text, without changing the theme.
     pub fn font_family(mut self, family: impl Into<SharedString>) -> Self {
         self.font_family = Some(family.into());
         self
     }
-
-    /// Code and gutter text size in pixels; otherwise the theme's extra-small text size.
+    /// Text size in pixels; otherwise the theme's extra-small text size.
     pub fn font_size(mut self, size: f32) -> Self {
-        self.font_size = Some(size);
+        self.font_size = positive(size, "font size");
         self
     }
-
-    /// The base code and gutter weight, retaining semantic syntax highlights.
+    /// The base text weight, retaining semantic syntax highlights.
     pub fn font_weight(mut self, weight: FontWeight) -> Self {
-        self.font_weight = weight;
+        self.font_weight = Some(weight);
         self
     }
-
-    /// Row height as a multiple of the text size, without extra border padding.
-    /// Unconfigured viewers retain the theme's leading and legacy 2px row allowance.
+    /// Row height as a multiple of the text size; otherwise the theme's leading.
     pub fn line_height(mut self, multiplier: f32) -> Self {
-        self.line_height = Some(multiplier);
+        self.line_height = positive(multiplier, "line height");
         self
     }
-
+    /// Whether to show the "no newline" note after a line without a trailing line end; on by default.
+    pub fn no_newline_note(mut self, show: bool) -> Self {
+        self.no_newline_note = show;
+        self
+    }
+    /// Whether folded stretches keep their fold rows and controls; off expands every stretch; on by default.
+    pub fn fold_controls(mut self, show: bool) -> Self {
+        self.fold_controls = show;
+        self
+    }
+    /// Whether hunk headers (`@@ … @@`) and any `hunk_action` button on them draw; on by default.
+    pub fn hunk_headers(mut self, show: bool) -> Self {
+        self.hunk_headers = show;
+        self
+    }
+    /// Search hits to wash on matching drawn lines (folded hits wait until opened; `current` layers over other hits; invalid ranges are logged and skipped).
+    pub fn find_spans(mut self, spans: Vec<FindSpan>) -> Self {
+        self.find = Rc::new(spans);
+        self
+    }
     /// Shares the Unified viewport and two Split viewports linked on both axes.
     pub fn track_scroll(mut self, handle: &DiffScrollHandle) -> Self {
         self.scroll = Some(handle.clone());
         self
     }
-
     /// Renders the owner's scrollbar chrome inside each actual viewport.
     pub fn scrollbars(mut self, render: impl Fn(&UniformListScrollHandle, &mut Window, &mut App) -> AnyElement + 'static) -> Self {
         self.scrollbars = Some(Rc::new(render));
         self
     }
-
     /// Folded stretches shown in full, by their place.
     pub fn open(mut self, stretches: impl IntoIterator<Item = usize>) -> Self {
         self.open = stretches.into_iter().collect();
         self
     }
-
-    /// Whether every fold keeps its open/close control; off hides them for a fully expanded diff.
-    pub fn fold_controls(mut self, show: bool) -> Self {
-        self.fold_controls = show;
-        self
-    }
-
-    /// Whether hunk range rows (`@@ … @@`) are painted; off reads a fully expanded diff as plain source.
-    pub fn hunk_headers(mut self, show: bool) -> Self {
-        self.hunk_headers = show;
-        self
-    }
-
-    /// Search hits to wash on their visible rows; the owner recomputes them per query.
-    pub fn find_spans(mut self, spans: Vec<FindSpan>) -> Self {
-        self.find = Rc::new(spans);
-        self
-    }
-
     /// Runs with the place of a folded stretch pressed open.
     pub fn on_open(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_open = Some(Rc::new(handler));
         self
     }
-
-    /// Runs with the same folded-stretch place when its expanded context closes.
+    /// Runs with the place of an opened stretch pressed closed; its control stays above the lines it shows.
     pub fn on_close(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(handler));
         self
     }
-
     /// Runs with the layout picked.
     pub fn on_layout(mut self, handler: impl Fn(DiffLayout, &mut Window, &mut App) + 'static) -> Self {
         self.on_layout = Some(Rc::new(handler));
         self
     }
 }
-
+/// A folded stretch's size, as the viewer says it.
+fn unchanged(cx: &App, count: usize) -> SharedString {
+    i18n::text(cx, if count == 1 { "git.diff.unchanged.one" } else { "git.diff.unchanged.other" }, &[("n", &count.to_string())])
+}
 impl RenderOnce for DiffViewer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let rows = Rc::new(shown(
+            &self.stretches,
+            ShownOptions {
+                layout: self.layout,
+                open: &self.open,
+                closable: self.on_close.is_some(),
+                notes: self.no_newline_note,
+                folds: self.fold_controls,
+                headers: self.hunk_headers,
+            },
+        ));
+        let document = |right: bool| {
+            Rc::new(
+                rows.iter()
+                    .map(|row| match row {
+                        Shown::Line(_, line) => Some(line.text.clone()),
+                        Shown::Pair(left, other) => if right { other } else { left }.as_ref().map(|(_, line)| line.text.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            )
+        };
+        let left_rows = selection::state((self.id.clone(), "text-left"), document(false), false, window, cx);
+        let right_rows = selection::state((self.id.clone(), "text-right"), document(true), false, window, cx);
+        let state = window.use_keyed_state((self.id.clone(), "scroll-state"), cx, |_, _| DiffScrollState::default());
+        let (scroll, viewport) = {
+            let state = state.read(cx);
+            (self.scroll.clone().unwrap_or_else(|| state.scroll.clone()), state.viewport.clone())
+        };
+        let highlighter = self.highlighter.as_ref().map(|prepare| {
+            if !state.read(cx).highlighter.as_ref().is_some_and(|cached| Rc::ptr_eq(&cached.stretches, &self.stretches)) {
+                let paint = prepare(&self.stretches);
+                state.update(cx, |state, _| {
+                    state.highlighter = Some(PreparedHighlighter { stretches: self.stretches.clone(), paint });
+                });
+            }
+            state.read(cx).highlighter.as_ref().expect("prepared above").paint.clone()
+        });
+        let split = self.layout == DiffLayout::Split;
+        if split {
+            selection::scroll(&left_rows, scroll.left().clone(), cx);
+            selection::scroll(&right_rows, scroll.right().clone(), cx);
+        } else {
+            selection::scroll(&left_rows, scroll.unified().clone(), cx);
+            selection::scroll(&right_rows, scroll.unified().clone(), cx);
+        }
         let theme = cx.theme();
         let colors = theme.colors.clone();
-        let mut row_list = shown(&self.stretches, self.layout, &self.open, self.hunk_headers);
-        if !self.fold_controls {
-            row_list.retain(|row| !matches!(row, Shown::Fold(_)));
-        }
-        let rows = Rc::new(row_list);
         let layout = SegmentedControl::new(
             (self.id.clone(), "layout"),
             match self.layout {
@@ -672,59 +462,34 @@ impl RenderOnce for DiffViewer {
             .to_string()
             .len()
             .max(2);
-        let family = self.font_family.clone().unwrap_or_else(|| theme.mono_family.clone());
-        let font_size = self.font_size.map(px).unwrap_or_else(|| theme.text_size(TextSize::Xs).to_pixels(window.rem_size()));
+        let family = self.font_family.clone();
+        let family = family.unwrap_or_else(|| theme.mono_family.clone());
+        let theme_size = theme.text_size(TextSize::Xs).to_pixels(window.rem_size());
+        let font_size = self.font_size.map(px).unwrap_or(theme_size);
         let font_weight = self.font_weight;
-        let mut code_font = font(family.clone());
-        code_font.weight = font_weight;
-        // Diff columns must not merge glyph pairs into ligatures.
-        code_font.features = FontFeatures::disable_ligatures();
-        let resolved = window.text_system().resolve_font(&code_font);
-        let advance = match window.text_system().advance(resolved, font_size, '0') {
-            Ok(advance) => advance.width,
-            Err(error) => {
-                log::error!("diff viewer: no advance for the code font: {error:#}; gutter guessed");
-                font_size * 0.62
-            }
-        };
         let leading = self.line_height.unwrap_or(LEADING);
+        let custom_typography = self.font_family.is_some() || self.font_size.is_some() || self.font_weight.is_some() || self.line_height.is_some();
+        let number_width = if custom_typography {
+            let mut code_font = font(family.clone());
+            code_font.weight = font_weight.unwrap_or_default();
+            let resolved = window.text_system().resolve_font(&code_font);
+            let advance = window.text_system().advance(resolved, font_size, '0').map(|size| size.width).unwrap_or_else(|error| {
+                log::error!("diff viewer: no code font advance: {error:#}; gutter guessed");
+                font_size * 0.62
+            });
+            advance * digits as f32 + font_size * 0.8
+        } else {
+            theme_size * (digits as f32 * 0.62 + 0.8)
+        };
         let line_height = (font_size * leading).ceil();
         let outer_size = theme.text_size(TextSize::Sm);
+        let button = self.hunk_action.is_some();
         let button_height = theme.control_height(ControlSize::Sm).to_pixels(window.rem_size());
         let gap = window.rem_size() * 0.5;
-        let number_width = advance * digits as f32 + font_size * 0.8;
-        let select_state = window.use_keyed_state((self.id.clone(), "selection"), cx, |_, cx| {
-            DiffSelectionState::new(self.path.clone(), self.layout, self.open.clone(), cx.focus_handle())
-        });
-        {
-            let stale = {
-                let state = select_state.read(cx);
-                state.path != self.path || state.layout != self.layout || state.open != self.open
-            };
-            if stale {
-                select_state.update(cx, |state, cx| {
-                    state.selection = DiffSelection::default();
-                    state.path = self.path.clone();
-                    state.layout = self.layout;
-                    state.open = self.open.clone();
-                    cx.notify();
-                });
-            }
-        }
-        let selection = select_state.read(cx).selection.clone();
-        let select_focus = select_state.read(cx).focus.clone();
-        let state = window.use_keyed_state((self.id.clone(), "scroll-state"), cx, |_, _| DiffScrollState::default());
-        let (scroll, viewport) = {
-            let state = state.read(cx);
-            (self.scroll.clone().unwrap_or_else(|| state.scroll.clone()), state.viewport.clone())
-        };
-        let highlighter = self.highlighter.as_ref().map(|prepare| {
-            if !state.read(cx).highlighter.as_ref().is_some_and(|cached| Rc::ptr_eq(&cached.stretches, &self.stretches)) {
-                let paint = prepare(&self.stretches);
-                state.update(cx, |state, _| state.highlighter = Some(PreparedHighlighter { stretches: self.stretches.clone(), paint }));
-            }
-            state.read(cx).highlighter.as_ref().expect("prepared above").paint.clone()
-        });
+        let row_height = custom_typography.then(|| (font_size * leading).ceil());
+        let row_height = row_height.map(|height| if button { height.max(button_height) } else { height });
+        let row_height_px = row_height.unwrap_or_else(|| if button { button_height } else { (font_size * leading + px(2.0)).ceil() });
+        let measurement_weight = font_weight.unwrap_or_default();
         let cached = state.read(cx).measured.as_ref().is_some_and(|cached| {
             Rc::ptr_eq(&cached.stretches, &self.stretches)
                 && cached.family == family
@@ -739,8 +504,10 @@ impl RenderOnce for DiffViewer {
                 }
                 && cached.layout == self.layout
                 && cached.open == self.open
-                && cached.fold_controls == self.fold_controls
-                && cached.hunk_headers == self.hunk_headers
+                && cached.closable == self.on_close.is_some()
+                && cached.notes == self.no_newline_note
+                && cached.folds == self.fold_controls
+                && cached.headers == self.hunk_headers
         });
         if !cached {
             let mut code_width = [Pixels::ZERO; 3];
@@ -748,35 +515,47 @@ impl RenderOnce for DiffViewer {
             for row in rows.iter() {
                 match row {
                     Shown::Line(_, line) => {
-                        code_width[0] = code_width[0].max(text_width(
-                            code_view(line, unified_side(line), &colors, self.syntax, highlighter.as_deref(), None, 0, &[], cx),
+                        let side = unified_side(line);
+                        code_width[0] = code_width[0].max(measure_line(
+                            line,
+                            side,
+                            &colors,
+                            self.syntax,
+                            highlighter.as_deref(),
                             family.clone(),
                             font_size,
-                            font_weight,
+                            measurement_weight,
                             window,
                             cx,
-                        ))
+                        ));
                     }
                     Shown::Pair(left, right) => {
                         for (index, side) in [left, right].into_iter().enumerate() {
                             if let Some((_, line)) = side {
                                 let side = if index == 0 { DiffSide::Old } else { DiffSide::New };
-                                code_width[index + 1] = code_width[index + 1].max(text_width(
-                                    code_view(line, side, &colors, self.syntax, highlighter.as_deref(), None, 0, &[], cx),
+                                code_width[index + 1] = code_width[index + 1].max(measure_line(
+                                    line,
+                                    side,
+                                    &colors,
+                                    self.syntax,
+                                    highlighter.as_deref(),
                                     family.clone(),
                                     font_size,
-                                    font_weight,
+                                    measurement_weight,
                                     window,
                                     cx,
                                 ));
                             }
                         }
                     }
-                    Shown::Header(_, header, fold) => {
-                        let label = fold.as_ref().map_or_else(|| header.to_string(), |fold| format!("{header} · {}", fold.description));
-                        header_width = header_width.max(text_width(label, family.clone(), font_size, font_weight, window, cx));
+                    Shown::Header(_, header) => {
+                        header_width = header_width.max(text_width(header.clone(), family.clone(), font_size, measurement_weight, window, cx));
                     }
-                    Shown::Fold(fold) => header_width = header_width.max(text_width(fold.description.clone(), family.clone(), font_size, font_weight, window, cx)),
+                    Shown::Fold(fold) => {
+                        let label = format!("⋯ {}", unchanged(cx, fold.count));
+                        header_width = header_width.max(text_width(label, family.clone(), font_size, measurement_weight, window, cx));
+                    }
+                    Shown::Note { .. } => {}
                 }
             }
             state.update(cx, |state, _| {
@@ -790,8 +569,10 @@ impl RenderOnce for DiffViewer {
                     highlighter: highlighter.clone(),
                     layout: self.layout,
                     open: self.open.clone(),
-                    fold_controls: self.fold_controls,
-                    hunk_headers: self.hunk_headers,
+                    closable: self.on_close.is_some(),
+                    notes: self.no_newline_note,
+                    folds: self.fold_controls,
+                    headers: self.hunk_headers,
                     code: code_width,
                     header: header_width,
                 });
@@ -802,18 +583,13 @@ impl RenderOnce for DiffViewer {
             let measured = state.measured.as_ref().expect("the diff was measured above");
             (measured.code, measured.header + gap * 2.0 + px(26.0))
         };
-        let sign_width = text_width("−", family.clone(), font_size, font_weight, window, cx);
-        let fixed = if self.layout == DiffLayout::Split {
+        let sign_width = text_width("−", family.clone(), font_size, measurement_weight, window, cx);
+        let fixed = if split {
             number_width + gap * 3.0 + px(26.0)
         } else {
             number_width * 2.0 + gap * 5.0 + sign_width + px(26.0)
         };
         let syntax = self.syntax;
-        let button = self.hunk_action.is_some();
-        let split = self.layout == DiffLayout::Split;
-        // Headers, code, empty partners and focus borders occupy one shared slot.
-        let row_height = if self.line_height.is_some() { line_height } else { (font_size * leading + px(2.0)).ceil() };
-        let row_height = if button { row_height.max(button_height) } else { row_height };
         let (selected, on_line, hunk_action) = (self.selected.clone(), self.on_line.clone(), self.hunk_action.clone());
         let pane_count = if split { 2 } else { 1 };
         let mut pane_list = Vec::with_capacity(pane_count);
@@ -839,27 +615,17 @@ impl RenderOnce for DiffViewer {
             let highlighter = highlighter.clone();
             let (selected, on_line, hunk_action) = (selected.clone(), on_line.clone(), hunk_action.clone());
             let (id, on_open, on_close) = (ElementId::from(pane_id.clone()), self.on_open.clone(), self.on_close.clone());
-            let fold_controls = self.fold_controls;
-            let selection = selection.clone();
-            let select_state = select_state.clone();
+            let pane_selection = if split && pane_index == 1 { right_rows.clone() } else { left_rows.clone() };
             let list_scroll = pane_scroll.clone();
             let list_viewport = pane_viewport.clone();
-            // Where a row's text starts inside the pane: padding, numbers and gap before the sign.
-            let code_start = if split {
-                gap + number_width + gap
-            } else {
-                gap + number_width + gap + number_width + gap + sign_width + gap
-            };
             let find = self.find.clone();
             let code_family = family.clone();
-            let list = uniform_list((id.clone(), "rows"), rows.len(), move |range, window, cx| {
+            let list = uniform_list((id.clone(), "rows"), rows.len(), move |range, _, cx| {
                 let colors = cx.theme().colors.clone();
                 let viewport_width = list_viewport.get().size.width;
                 let offset = list_scroll.0.borrow().base_handle.offset().x;
                 let extent = content_width(viewport_width, code_width, header_width, fixed);
                 let number = |value: Option<usize>| {
-                    // List items are laid out while the list's own text style is active, so the
-                    // gutter names the code font or line numbers fall back to UI text.
                     div()
                         .flex_none()
                         .w(number_width)
@@ -867,26 +633,24 @@ impl RenderOnce for DiffViewer {
                         .text_color(colors.fg_subtle)
                         .font_family(code_family.clone())
                         .text_size(font_size)
-                        .font_weight(font_weight)
+                        .when_some(font_weight, |number, weight| number.font_weight(weight))
                         .children(value.map(|value| value.to_string()))
                 };
-                // Changed lines toggle when the owner picks lines.
-                let pick = |element: gpui::Div, own: ElementId, place: Place, line: &DiffLine, window: &mut Window, cx: &mut App| -> gpui::Stateful<gpui::Div> {
+                let pick = |element: gpui::Div, own: ElementId, place: Place, line: &DiffLine, cx: &App| -> gpui::Stateful<gpui::Div> {
                     let picked = selected.contains(&place);
                     let element = element.when(picked, |element| element.bg(colors.selection));
                     match (&on_line, line.kind) {
                         (Some(on_line), LineKind::Added | LineKind::Removed) => {
                             let on_line = on_line.clone();
-                            let own = ElementId::from((id.clone(), format!("line-{}-{}", place.0, place.1)));
-                            let focus = tab_stop((own.clone(), "focus").into(), true, window, cx);
                             element
-                                .id(own)
+                                .id((id.clone(), format!("line-{}-{}", place.0, place.1)))
                                 .role(Role::ListItem)
                                 .aria_label(spoken(line))
                                 .aria_selected(picked)
                                 .tab_index(0)
-                                .track_focus(&focus)
-                                .child(focus_frame(focus, colors.focus))
+                                .border_1()
+                                .border_color(transparent_black())
+                                .focus_ring(cx)
                                 .cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                                 .on_click(move |event, window, cx| on_line(place, event.modifiers().shift, window, cx))
@@ -894,19 +658,31 @@ impl RenderOnce for DiffViewer {
                         _ => element.id(own).role(Role::Label).aria_label(spoken(line)),
                     }
                 };
+                let note = |at: String, cx: &App| {
+                    let said = i18n::text(cx, "git.diff.no_newline", &[]);
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .id((id.clone(), format!("note-{at}")))
+                        .debug_selector(move || format!("diff-note-{at}"))
+                        .role(Role::Label)
+                        .aria_label(said.clone())
+                        .text_color(colors.fg_muted)
+                        .child(Ellipsis::new(said))
+                };
                 let side = |line: Option<&(Place, DiffLine)>,
                             shown: Option<usize>,
                             at: &str,
-                            selection: Option<Range<usize>>,
-                            row: usize,
-                            find: &[FindSpan],
-                            window: &mut Window,
-                            cx: &mut App|
+                            selection: &gpui::Entity<selection::TextSelection>,
+                            ix: usize,
+                            noted: bool,
+                            pane: DiffSide,
+                            cx: &App|
                  -> AnyElement {
-                    let (wash, _) = line.map_or((Some(colors.hover.opacity(0.5)), colors.hover), |(_, line)| washes(line.kind, &colors));
+                    let (wash, _) = line.map_or(((!noted).then_some(colors.hover.opacity(0.5)), colors.hover), |(_, line)| washes(line.kind, &colors));
                     let own = ElementId::from(SharedString::from(at.to_string()));
                     let selector = format!("diff-{at}");
-                    let code_selector = format!("diff-code-{at}");
+                    let text_selector = format!("diff-text-{at}");
                     let element = div()
                         .debug_selector(move || selector)
                         .relative()
@@ -921,44 +697,53 @@ impl RenderOnce for DiffViewer {
                         .when_some(wash, |side, wash| side.bg(wash))
                         .child(number(shown))
                         .children(line.map(|(_, line)| {
-                            div().relative().flex_1().min_w_0().h_full().overflow_hidden().debug_selector(move || code_selector).child(
-                                div().absolute().left(offset).top((row_height - line_height) / 2.0).h(line_height).whitespace_nowrap().child(code_view(
-                                    line,
-                                    if pane_index == 0 { DiffSide::Old } else { DiffSide::New },
-                                    &colors,
-                                    syntax,
-                                    highlighter.as_deref(),
-                                    selection,
-                                    row,
-                                    find,
-                                    cx,
-                                )),
+                            div().relative().flex_1().min_w_0().h_full().overflow_hidden().child(
+                                div()
+                                    .debug_selector(move || text_selector)
+                                    .absolute()
+                                    .left(offset)
+                                    .top((row_height_px - line_height) / 2.0)
+                                    .h(line_height)
+                                    .whitespace_nowrap()
+                                    .child(selection::fragment(
+                                        at.to_string(),
+                                        selection.clone(),
+                                        ix,
+                                        code(
+                                            line,
+                                            &colors,
+                                            syntax,
+                                            highlighter.as_deref().map(|paint| (paint, pane)),
+                                            selection::range(selection, ix, cx),
+                                            (&find, Some(pane)),
+                                            cx,
+                                        ),
+                                    )),
                             )
-                        }));
+                        }))
+                        .children(noted.then(|| note(at.to_string(), cx)));
                     match line {
-                        Some((place, line)) => pick(element, own, *place, line, window, cx).into_any_element(),
+                        Some((place, line)) => pick(element, own, *place, line, cx).into_any_element(),
                         None => element.id(own).into_any_element(),
                     }
                 };
                 range
                     .map(|ix| {
                         let row = div()
-                            .debug_selector(|| format!("diff-row-{ix}"))
                             .absolute()
                             .left(-offset)
                             .w(viewport_width)
-                            .h(row_height)
+                            .h(row_height_px)
                             .flex()
                             .whitespace_nowrap()
-                            .line_height(line_height)
+                            .line_height(relative(leading))
                             .when(split, |row| row.items_stretch())
                             .when(!split, |row| row.px_2())
                             .when(!split && button, |row| row.items_center());
                         let row = match &rows[ix] {
-                            Shown::Header(stretch, header, fold) => {
-                                let fold = fold.clone().filter(|_| fold_controls);
+                            Shown::Header(stretch, header) => {
+                                let stretch = *stretch;
                                 let action = hunk_action.clone().map(|(label, run)| {
-                                    let stretch = *stretch;
                                     Button::new((id.clone(), format!("hunk-{stretch}")), label)
                                         .variant(ButtonVariant::Ghost)
                                         .size(ControlSize::Sm)
@@ -966,136 +751,112 @@ impl RenderOnce for DiffViewer {
                                 });
                                 row.id(ix)
                                     .when(split, |row| row.px_2())
+                                    .debug_selector(move || format!("diff-hunk-{stretch}"))
                                     .role(Role::Heading)
                                     .aria_label(header.clone())
                                     .bg(colors.hover)
                                     .items_center()
                                     .text_color(colors.fg_muted)
-                                    .children(fold.as_ref().map(|fold| fold_control(&id, fold, &on_open, &on_close, row_height, window, cx)))
-                                    .child(div().flex_none().child(header.clone()))
-                                    .children(
-                                        fold.as_ref()
-                                            .map(|fold| div().min_w_0().pl_2().overflow_hidden().text_color(colors.fg_subtle).child(fold.description.clone())),
-                                    )
-                                    .child(div().flex_1())
+                                    .child(div().flex_1().min_w_0().child(header.clone()))
                                     .children(action)
                                     .into_any_element()
                             }
                             Shown::Line(place, line) => {
-                                let selection_range = selected_bytes(&selection, slot, ix, &line.text);
+                                let side = unified_side(line);
                                 let (wash, _) = washes(line.kind, &colors);
                                 let sign = match line.kind {
                                     LineKind::Same => " ",
                                     LineKind::Added => "+",
                                     LineKind::Removed => "−",
                                 };
+                                let selection_range = selection::range(&pane_selection, ix, cx);
                                 let row = row.gap_2().when_some(wash, |row, wash| row.bg(wash));
-                                pick(row, ElementId::from(ix), *place, line, window, cx)
+                                pick(row, ElementId::from(ix), *place, line, cx)
                                     .child(number(line.old))
                                     .child(number(line.new))
                                     .child(div().flex_none().text_color(colors.fg_subtle).child(sign))
-                                    .child(div().debug_selector(|| format!("diff-code-{ix}")).flex_1().min_w_0().overflow_hidden().relative().h_full().child(
-                                        div().absolute().left(offset).top((row_height - line_height) / 2.0).h(line_height).whitespace_nowrap().child(code_view(
-                                            line,
-                                            unified_side(line),
-                                            &colors,
-                                            syntax,
-                                            highlighter.as_deref(),
-                                            selection_range,
-                                            ix,
-                                            &find,
-                                            cx,
-                                        )),
-                                    ))
+                                    .child(
+                                        div().relative().flex_1().min_w_0().h_full().overflow_hidden().child(
+                                            div()
+                                                .debug_selector(move || format!("diff-text-{ix}"))
+                                                .absolute()
+                                                .left(offset)
+                                                .top((row_height_px - line_height) / 2.0)
+                                                .h(line_height)
+                                                .whitespace_nowrap()
+                                                .child(selection::fragment(
+                                                    (id.clone(), format!("text-{ix}")),
+                                                    pane_selection.clone(),
+                                                    ix,
+                                                    code(line, &colors, syntax, highlighter.as_deref().map(|paint| (paint, side)), selection_range, (&find, None), cx),
+                                                )),
+                                        ),
+                                    )
                                     .into_any_element()
                             }
                             Shown::Pair(left, right) => {
                                 let (old, new) = side_numbers(left.as_ref().map(|(_, line)| line), right.as_ref().map(|(_, line)| line));
-                                let selection_range = if pane_index == 0 {
-                                    left.as_ref().and_then(|(_, line)| selected_bytes(&selection, slot, ix, &line.text))
-                                } else {
-                                    right.as_ref().and_then(|(_, line)| selected_bytes(&selection, slot, ix, &line.text))
-                                };
                                 row.id(ix)
+                                    .gap_1()
                                     .child(if pane_index == 0 {
-                                        side(left.as_ref(), old, &format!("left-{ix}"), selection_range, ix, &find, window, cx)
+                                        side(left.as_ref(), old, &format!("left-{ix}"), &pane_selection, ix, false, DiffSide::Old, cx)
                                     } else {
-                                        side(right.as_ref(), new, &format!("right-{ix}"), selection_range, ix, &find, window, cx)
+                                        side(right.as_ref(), new, &format!("right-{ix}"), &pane_selection, ix, false, DiffSide::New, cx)
                                     })
                                     .into_any_element()
                             }
-                            Shown::Fold(fold) => row
+                            Shown::Note { old, new } if split => row
                                 .id(ix)
-                                .when(split, |row| row.px_2())
-                                .role(Role::Heading)
-                                .aria_label(fold.description.clone())
-                                .items_center()
-                                .bg(colors.hover.opacity(0.5))
-                                .text_color(colors.fg_subtle)
-                                .child(fold_control(&id, fold, &on_open, &on_close, row_height, window, cx))
-                                .child(div().min_w_0().overflow_hidden().child(fold.description.clone()))
+                                .child(if pane_index == 0 {
+                                    side(None, None, &format!("left-{ix}"), &pane_selection, ix, *old, DiffSide::Old, cx)
+                                } else {
+                                    side(None, None, &format!("right-{ix}"), &pane_selection, ix, *new, DiffSide::New, cx)
+                                })
                                 .into_any_element(),
-                        };
-                        let own_select_state = select_state.clone();
-                        let release_state = select_state.clone();
-                        let track_state = select_state.clone();
-                        let origin_cell = list_viewport.clone();
-                        let column_at = move |x: Pixels| {
-                            let rel = x - origin_cell.get().origin.x - code_start;
-                            if rel <= Pixels::ZERO || advance <= Pixels::ZERO {
-                                0
-                            } else {
-                                (f32::from(rel) / f32::from(advance)).floor() as usize
+                            Shown::Note { .. } => row
+                                .id(ix)
+                                .gap_2()
+                                .child(number(None))
+                                .child(number(None))
+                                .child(div().flex_none().text_color(colors.fg_subtle).child(" "))
+                                .child(note(ix.to_string(), cx))
+                                .into_any_element(),
+                            Shown::Fold(fold) => {
+                                let (stretch, count, expanded) = (fold.stretch, fold.count, fold.expanded);
+                                let run = if expanded { on_close.clone() } else { on_open.clone() };
+                                let said = unchanged(cx, count);
+                                let role = if run.is_some() { Role::Button } else { Role::Label };
+                                row.id((id.clone(), format!("fold-{stretch}")))
+                                    .when(split, |row| row.px_2())
+                                    .debug_selector(move || format!("diff-fold-{stretch}"))
+                                    .role(role)
+                                    .aria_label(said.clone())
+                                    .justify_center()
+                                    .bg(colors.hover.opacity(0.5))
+                                    .text_color(colors.fg_subtle)
+                                    .when_some(run, |row, run| {
+                                        row.tab_index(0)
+                                            .border_1()
+                                            .border_color(transparent_black())
+                                            .focus_ring(cx)
+                                            .aria_expanded(expanded)
+                                            .cursor_pointer()
+                                            .hover(|row| row.text_color(colors.fg))
+                                            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                                            .on_click(move |_, window, cx| run(stretch, window, cx))
+                                    })
+                                    .child(format!("⋯ {said}"))
+                                    .into_any_element()
                             }
                         };
-                        let picked = selection.contains(slot, ix);
-                        let (down_state, move_state) = (own_select_state.clone(), release_state.clone());
-                        let (down_column, move_column) = (column_at.clone(), column_at.clone());
                         div()
-                            .id((id.clone(), format!("select-row-{ix}")))
                             .relative()
                             .w_full()
                             .min_w(extent)
-                            .h(row_height)
-                            // Rows are built while the list's own style is active, so the code font
-                            // is named here or plain text such as line numbers falls back to UI text.
+                            .h(row_height_px)
                             .font_family(code_family.clone())
                             .text_size(font_size)
-                            .font_weight(font_weight)
-                            .when(picked, |row| row.bg(rgba(0x3772bb4d)))
-                            .on_mouse_down(MouseButton::Left, move |event: &gpui::MouseDownEvent, window, cx| {
-                                if event.click_count != 1 {
-                                    return;
-                                }
-                                let column = down_column(event.position.x);
-                                let focus = track_state.read(cx).focus.clone();
-                                window.focus(&focus, cx);
-                                down_state.update(cx, |state, cx| {
-                                    state.selection.pane = Some(slot);
-                                    state.selection.anchor = Some(DiffPoint { row: ix, column });
-                                    state.selection.head = Some(DiffPoint { row: ix, column });
-                                    state.selection.dragging = true;
-                                    cx.notify();
-                                });
-                                window.prevent_default();
-                            })
-                            .on_mouse_move(move |event: &gpui::MouseMoveEvent, _, cx| {
-                                if !event.dragging() {
-                                    return;
-                                }
-                                let column = move_column(event.position.x);
-                                move_state.update(cx, |state, cx| {
-                                    if !state.selection.dragging || state.selection.pane != Some(slot) {
-                                        return;
-                                    }
-                                    let point = DiffPoint { row: ix, column };
-                                    if state.selection.head == Some(point) {
-                                        return;
-                                    }
-                                    state.selection.head = Some(point);
-                                    cx.notify();
-                                });
-                            })
+                            .when_some(font_weight, |row, weight| row.font_weight(weight))
                             .child(row)
                             .into_any_element()
                     })
@@ -1106,6 +867,22 @@ impl RenderOnce for DiffViewer {
             .pb(px(18.0))
             .size_full();
             let scrollbars = self.scrollbars.as_ref().map(|render| render(&pane_scroll, window, cx));
+            let list = if split {
+                let (surface_id, selection) = if pane_index == 0 {
+                    ((self.id.clone(), "select-left"), left_rows.clone())
+                } else {
+                    ((self.id.clone(), "select-right"), right_rows.clone())
+                };
+                selection::surface(surface_id, selection, list, cx).size_full()
+            } else {
+                selection::surface(
+                    (self.id.clone(), "select-left"),
+                    left_rows.clone(),
+                    selection::surface((self.id.clone(), "select-right"), right_rows.clone(), list, cx).size_full(),
+                    cx,
+                )
+                .size_full()
+            };
             pane_list.push(
                 div()
                     .id(pane_id)
@@ -1117,7 +894,7 @@ impl RenderOnce for DiffViewer {
                     .overflow_hidden()
                     .font_family(family.clone())
                     .text_size(font_size)
-                    .font_weight(font_weight)
+                    .when_some(font_weight, |pane, weight| pane.font_weight(weight))
                     .line_height(line_height)
                     .child(
                         canvas(
@@ -1145,73 +922,13 @@ impl RenderOnce for DiffViewer {
         }
         let row_count = rows.len();
         let sync_scroll = scroll.clone();
-        let up_state = select_state.clone();
-        let out_state = select_state.clone();
-        let copy_state = select_state.clone();
-        let copy_rows = rows.clone();
-        let copy_layout = self.layout;
-        let root = div()
-            .id((self.id.clone(), "diff-root"))
+        div()
             .size_full()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
             .flex()
             .flex_col()
-            .track_focus(&select_focus)
-            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                up_state.update(cx, |state, cx| {
-                    if state.selection.dragging {
-                        state.selection.dragging = false;
-                        cx.notify();
-                    }
-                });
-            })
-            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                out_state.update(cx, |state, cx| {
-                    if state.selection.dragging {
-                        state.selection.dragging = false;
-                        cx.notify();
-                    }
-                });
-            })
-            .on_key_down(move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                let keystroke = &event.keystroke;
-                if keystroke.key == "escape" {
-                    copy_state.update(cx, |state, cx| {
-                        state.selection = DiffSelection::default();
-                        cx.notify();
-                    });
-                    return;
-                }
-                if !keystroke.modifiers.platform {
-                    return;
-                }
-                match keystroke.key.as_str() {
-                    "c" => {
-                        let text = copy_state.read(cx).selection.text(&copy_rows, copy_layout);
-                        let text = text.strip_suffix('\n').unwrap_or(&text).to_owned();
-                        if !text.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        }
-                        window.prevent_default();
-                    }
-                    "a" => {
-                        let pane = copy_state.read(cx).selection.pane.unwrap_or(0);
-                        copy_state.update(cx, |state, cx| {
-                            state.selection = DiffSelection {
-                                pane: Some(pane),
-                                anchor: Some(DiffPoint { row: 0, column: 0 }),
-                                head: Some(DiffPoint { row: copy_rows.len().saturating_sub(1), column: usize::MAX }),
-                                dragging: false,
-                            };
-                            cx.notify();
-                        });
-                        window.prevent_default();
-                    }
-                    _ => {}
-                }
-            })
             .text_size(outer_size)
             .when(!self.headless, |view| {
                 view.child(
@@ -1241,7 +958,7 @@ impl RenderOnce for DiffViewer {
                         canvas(
                             move |bounds, window, _| {
                                 if split {
-                                    let height = row_height * row_count as f32 + px(18.0);
+                                    let height = row_height_px * row_count as f32 + px(18.0);
                                     let max = (((height - bounds.size.height).max(Pixels::ZERO) * 100.0).round() / 100.0).max(Pixels::ZERO);
                                     let pane_width = (bounds.size.width - window.rem_size() * 0.25) / 2.0;
                                     let max_x = [code_width[1], code_width[2]].map(|code| {
@@ -1257,62 +974,26 @@ impl RenderOnce for DiffViewer {
                         .inset_0(),
                     )
                     .children(pane_list),
-            );
-        root
+            )
     }
+}
+
+/// A size or multiplier a host gave, if it is above zero and its square finite; otherwise an error names it.
+fn positive(value: f32, what: &'static str) -> Option<f32> {
+    // A finite square keeps any size times any leading finite.
+    if value > 0.0 && (value * value).is_finite() {
+        return Some(value);
+    }
+    log::error!("diff viewer: {what} {value} is not above zero or is too large; the default stays");
+    None
 }
 
 #[cfg(test)]
 mod tests {
-    use super::DiffLayout;
-    use super::DiffLine;
-    use super::DiffPoint;
-    use super::DiffSelection;
-    use super::LineKind;
-    use super::Shown;
-
-    fn line(text: &str) -> DiffLine {
-        DiffLine {
-            kind: LineKind::Same,
-            old: Some(1),
-            new: Some(1),
-            text: text.into(),
-            no_newline: false,
-            words: Vec::new(),
-        }
-    }
-
     #[test]
     fn stretches_made_elsewhere_count_their_lines() {
         let stretches = std::rc::Rc::new(super::diff("a\nb\nc\n", "a\nx\ny\nc\n", 1));
         let viewer = super::DiffViewer::from_stretches("counted", "a.txt", stretches);
         assert_eq!(viewer.stat, (2, 1));
-    }
-
-    #[test]
-    fn a_selection_keeps_character_columns_on_the_first_and_last_rows() {
-        let rows = [Shown::Line((0, 0), line("abc")), Shown::Line((1, 0), line("defg"))];
-        let selection = DiffSelection {
-            pane: Some(0),
-            anchor: Some(DiffPoint { row: 0, column: 1 }),
-            head: Some(DiffPoint { row: 1, column: 2 }),
-            dragging: false,
-        };
-        assert_eq!(selection.text(&rows, DiffLayout::Unified), "bc\nde\n");
-        assert_eq!(selection.columns(0, 0, 3), Some((1, 3)));
-        assert_eq!(selection.columns(0, 1, 4), Some((0, 2)));
-        assert_eq!(selection.columns(0, 2, 4), None);
-    }
-
-    #[test]
-    fn select_all_clamps_to_each_line_length() {
-        let rows = [Shown::Line((0, 0), line("ab")), Shown::Line((1, 0), line("c"))];
-        let selection = DiffSelection {
-            pane: Some(0),
-            anchor: Some(DiffPoint { row: 0, column: 0 }),
-            head: Some(DiffPoint { row: 1, column: usize::MAX }),
-            dragging: false,
-        };
-        assert_eq!(selection.text(&rows, DiffLayout::Unified), "ab\nc\n");
     }
 }
