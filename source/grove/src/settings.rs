@@ -3,6 +3,7 @@
 //! ## 配置结构
 //!
 //! - `editor`、`preview`、`terminal`、`commits`、`ui`、`description` 分别设置排版。
+//! - `editor.always_show_scrollbar`（布尔值，默认 `true`）控制编辑器横向和纵向滚动条是否始终显示。
 //! - `repository_panel`、`changes_panel`、`file_panel` 同时包含排版、`indent_size`（0–48 px）和 `view_mode`（`tree` 或 `flat`）。
 //! - 排版字段为 `font_family`、`font_size`（6–72 px）、`font_weight`（整数 100–900）、`line_height`（相对值 0.8–3.0）。
 //! - `diff_panel.view_mode` 为 `unified` 或 `split`，`diff_panel.context_mode` 为 `collapsed` 或 `full`。
@@ -221,6 +222,7 @@ impl DiffPanelSettings {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub editor: Typography,
+    pub editor_always_show_scrollbar: bool,
     pub preview: Typography,
     pub terminal: Typography,
     pub changes: Typography,
@@ -239,6 +241,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             editor: Typography::default(),
+            editor_always_show_scrollbar: true,
             preview: Typography::default(),
             terminal: Typography::default(),
             changes: Typography::default(),
@@ -302,8 +305,10 @@ impl Settings {
     }
 
     fn save_to_path(&self, path: &Path) -> Result<(), String> {
+        let mut editor = self.editor.to_json();
+        editor.insert("always_show_scrollbar".into(), self.editor_always_show_scrollbar.into());
         let value = serde_json::json!({
-            "editor": self.editor.to_json(),
+            "editor": editor,
             "preview": self.preview.to_json(),
             "terminal": self.terminal.to_json(),
             "changes_panel": self.changes_panel.to_json(&self.changes),
@@ -366,13 +371,15 @@ impl Settings {
             ],
         )?;
         let defaults = Self::default();
+        let (editor, editor_always_show_scrollbar) = editor_from_json(root, defaults.editor, defaults.editor_always_show_scrollbar)?;
         let ui = Typography::from_json(root, "ui", defaults.ui)?;
         let description = Typography::from_json(root, "description", Typography { font_family: ui.font_family.clone(), ..defaults.description })?;
         let (repositories, repository_panel) = PanelSettings::from_json(root, "repository_panel", defaults.repositories, defaults.repository_panel)?;
         let (changes, changes_panel) = PanelSettings::from_json(root, "changes_panel", defaults.changes, defaults.changes_panel)?;
         let (files, file_panel) = PanelSettings::from_json(root, "file_panel", defaults.files, defaults.file_panel)?;
         Ok(Self {
-            editor: Typography::from_json(root, "editor", defaults.editor)?,
+            editor,
+            editor_always_show_scrollbar,
             preview: Typography::from_json(root, "preview", defaults.preview)?,
             terminal: Typography::from_json(root, "terminal", defaults.terminal)?,
             changes,
@@ -400,6 +407,7 @@ impl Settings {
         };
         Ok(Self {
             editor: legacy_typography(root, "editor", defaults.editor)?,
+            editor_always_show_scrollbar: defaults.editor_always_show_scrollbar,
             preview: legacy_typography(root, "preview", defaults.preview)?,
             terminal: legacy_typography(root, "terminal", defaults.terminal)?,
             changes: legacy_typography(root, "changes", defaults.changes)?,
@@ -418,6 +426,19 @@ impl Settings {
 
 fn json_group<'a>(root: &'a Map<String, Value>, component: &str) -> Result<Option<&'a Map<String, Value>>, String> {
     root.get(component).map(|value| value.as_object().ok_or_else(|| format!("{component} must be an object"))).transpose()
+}
+
+fn editor_from_json(root: &Map<String, Value>, defaults: Typography, default_scrollbar: bool) -> Result<(Typography, bool), String> {
+    let Some(group) = json_group(root, "editor")? else {
+        return Ok((defaults, default_scrollbar));
+    };
+    known_fields(group, "editor", &["font_family", "font_size", "font_weight", "line_height", "always_show_scrollbar"])?;
+    let typography = Typography::from_group(group, "editor", defaults)?;
+    let always_show_scrollbar = match group.get("always_show_scrollbar") {
+        None => default_scrollbar,
+        Some(value) => value.as_bool().ok_or_else(|| "editor.always_show_scrollbar must be true or false".to_string())?,
+    };
+    Ok((typography, always_show_scrollbar))
 }
 
 fn known_fields(group: &Map<String, Value>, component: &str, field_list: &[&str]) -> Result<(), String> {
@@ -519,6 +540,7 @@ mod tests {
             settings.editor,
             Typography { font_family: "  Unavailable user font  ".into(), font_size: 17.5, font_weight: 400, line_height: 1.0 }
         );
+        assert!(settings.editor_always_show_scrollbar);
         assert_eq!(settings.preview, Typography { font_weight: 650, ..Typography::default() });
         assert_eq!(settings.terminal, Typography::default());
         for (target, family) in [
@@ -566,6 +588,9 @@ mod tests {
             r#"{"repository_panel":null}"#,
             r#"{"commits":{"font_family":""}}"#,
             r#"{"preview":false}"#,
+            r#"{"editor":{"always_show_scrollbar":null}}"#,
+            r#"{"editor":{"always_show_scrollbar":"true"}}"#,
+            r#"{"editor":{"always_show_scrollbar":1}}"#,
             r#"{"ui":{"font_family":null}}"#,
             r#"{"description":null}"#,
             r#"{"description":{"font_family":""}}"#,
@@ -582,6 +607,7 @@ mod tests {
             assert!(Settings::from_json(content.as_bytes()).is_err(), "accepted invalid settings: {content}");
         }
         for (group, field, invalid_value_list) in [
+            ("editor", "always_show_scrollbar", &["null", "1", "\"true\"", "[]", "{}"][..]),
             ("preview", "font_size", &["5.999", "72.001", "-1", "1e400", "null", "\"10\"", "false", "[]"][..]),
             ("ui", "font_weight", &["99", "901", "400.5", "-100", "1e400", "null", "\"400\"", "{}"]),
             ("commits", "line_height", &["0.7999", "3.0001", "-1", "1e400", "null", "\"1\"", "false", "[]"]),
@@ -613,7 +639,7 @@ mod tests {
         let initial = Settings::from_json(
             br#"
             {
-                "editor": {"font_family": "Editor family", "font_size": 12.5, "font_weight": 450, "line_height": 1.1},
+                "editor": {"font_family": "Editor family", "font_size": 12.5, "font_weight": 450, "line_height": 1.1, "always_show_scrollbar": false},
                 "preview": {"font_family": "Preview family", "font_size": 16, "font_weight": 500, "line_height": 1.6},
                 "terminal": {"font_family": "Terminal family", "font_size": 11, "font_weight": 350, "line_height": 1.2},
                 "changes_panel": {"font_family": "Changes family", "font_size": 13, "font_weight": 550, "line_height": 1.3, "indent_size": 25.5, "view_mode": "tree"},
@@ -640,6 +666,7 @@ mod tests {
         ];
         let replacement = Typography { font_family: "Replacement family".into(), font_size: 21.5, font_weight: 750, line_height: 2.25 };
         let path_list = TestPaths::new();
+        assert!(!initial.editor_always_show_scrollbar);
         assert_eq!(initial.repository_panel, PanelSettings { indent_size: 19.5, view_mode: PanelViewMode::Flat });
         assert_eq!(initial.changes_panel, PanelSettings { indent_size: 25.5, view_mode: PanelViewMode::Tree });
         assert_eq!(initial.file_panel, PanelSettings { indent_size: 31.5, view_mode: PanelViewMode::Flat });
@@ -720,6 +747,7 @@ mod tests {
         assert_eq!(canonical["changes_panel"]["font_family"], "Changes family");
         assert_eq!(canonical["file_panel"]["indent_size"], 31.5);
         assert_eq!(canonical["repository_panel"]["view_mode"], "tree");
+        assert_eq!(canonical["editor"]["always_show_scrollbar"], true);
         assert!(canonical.get("changes").is_none());
         assert!(canonical.get("files").is_none());
         assert!(canonical.get("repositories").is_none());
@@ -743,6 +771,7 @@ mod tests {
         assert_eq!(settings.editor, Typography { font_family: "Editor family".into(), ..Typography::default() });
         assert_eq!(settings.preview, Typography { font_weight: 650, ..Typography::default() });
         assert_eq!(settings.terminal, Typography::default());
+        assert!(settings.editor_always_show_scrollbar);
         assert_eq!(settings.commits, Settings::default().commits);
         assert_eq!(settings.ui, Typography { font_family: "Custom UI".into(), font_size: 12.0, font_weight: 600, line_height: 1.75 });
         assert_eq!(

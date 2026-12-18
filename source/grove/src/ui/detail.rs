@@ -1,16 +1,14 @@
 use super::*;
+use ely_core::layout::Scrollbar;
+use ely_core::layout::ScrollbarVisibility;
+use ely_core::theme::ActiveTheme as _;
 use ely_editor::FindOptions;
 use ely_editor::FindWidget;
 use ely_editor::find_all;
-use ely_git::FindSpan;
-use ely_git::hunk_rows;
-use ely_git::visible_lines;
+use gpui::Axis;
 use gpui::Hsla;
-use gpui::ScrollStrategy;
 use gpui::rgba;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::scroll::ScrollbarMode;
 
 impl Grove {
     /// The visible detail surface a find box can search right now.
@@ -24,7 +22,7 @@ impl Grove {
                 }
                 file.editor.as_ref().map(|_| FindTarget::Preview)
             }
-            Mode::Changes => file.diff.as_ref().filter(|stretches| !stretches.is_empty()).map(|_| FindTarget::Diff),
+            Mode::Changes => None,
         }
     }
 
@@ -160,35 +158,6 @@ impl Grove {
                         Err(message) => error = Some(message),
                     }
                 }
-                FindTarget::Diff => {
-                    let Some(file) = self.view().file_key.as_ref().and_then(|key| self.view().file_map.get(key)) else {
-                        return;
-                    };
-                    let Some(stretches) = file.diff.as_ref() else {
-                        return;
-                    };
-                    let split = self.state().split;
-                    let full = self.state().diff_full;
-                    let layout = if split { DiffLayout::Split } else { DiffLayout::Unified };
-                    let open: Vec<usize> = if full {
-                        (0..stretches.len()).filter(|index| matches!(stretches[*index], Stretch::Folded(_))).collect()
-                    } else {
-                        file.diff_open.iter().copied().collect()
-                    };
-                    for line in visible_lines(stretches, layout, &open, !full) {
-                        match find_all(&line.text, &query, FindOptions::default()) {
-                            Ok(found) => {
-                                for range in found {
-                                    matches.push(FindMatch::Diff { row: line.row, side: line.side, line: line.line, range });
-                                }
-                            }
-                            Err(message) => {
-                                error = Some(message);
-                                break;
-                            }
-                        }
-                    }
-                }
             }
         }
         self.find.matches = matches;
@@ -237,21 +206,19 @@ impl Grove {
                     .matches
                     .iter()
                     .enumerate()
-                    .filter_map(|(index, hit)| match hit {
-                        FindMatch::Preview(range) => {
-                            let color = if index == current { rgba(0xff9f0a88) } else { rgba(0xffd60a55) };
-                            Some((range.clone(), color.into()))
-                        }
-                        FindMatch::Diff { .. } => None,
+                    .map(|(index, hit)| {
+                        let FindMatch::Preview(range) = hit;
+                        let color = if index == current { rgba(0xff9f0a88) } else { rgba(0xffd60a55) };
+                        (range.clone(), color.into())
                     })
                     .collect();
                 let line = self
                     .find
                     .matches
                     .get(current)
-                    .and_then(|hit| match hit {
-                        FindMatch::Preview(range) => Some(text[..range.start].bytes().filter(|byte| *byte == b'\n').count()),
-                        FindMatch::Diff { .. } => None,
+                    .map(|hit| {
+                        let FindMatch::Preview(range) = hit;
+                        text[..range.start].bytes().filter(|byte| *byte == b'\n').count()
                     })
                     .unwrap_or(0);
                 let has_match = !self.find.matches.is_empty();
@@ -262,45 +229,9 @@ impl Grove {
                     }
                 });
             }
-            FindTarget::Diff => {
-                if let Some(row) = self.find.matches.get(self.find.current).and_then(|hit| match hit {
-                    FindMatch::Diff { row, .. } => Some(*row),
-                    FindMatch::Preview(_) => None,
-                }) {
-                    self.scroll_diff_to_row(row);
-                }
-            }
             // The grid holds its own matches and scrolls to them when it finds or steps.
             FindTarget::Terminal => {}
         }
-    }
-
-    fn scroll_diff_to_row(&self, row: usize) {
-        let Some(file) = self.view().file_key.as_ref().and_then(|key| self.view().file_map.get(key)) else {
-            return;
-        };
-        let scroll = file.diff_scroll.clone();
-        if self.state().split {
-            scroll.left().scroll_to_item(row, ScrollStrategy::Center);
-            scroll.right().scroll_to_item(row, ScrollStrategy::Center);
-        } else {
-            scroll.unified().scroll_to_item(row, ScrollStrategy::Center);
-        }
-    }
-
-    fn diff_find_spans(&self) -> Vec<FindSpan> {
-        if !self.find.visible || self.find.target != Some(FindTarget::Diff) {
-            return Vec::new();
-        }
-        self.find
-            .matches
-            .iter()
-            .enumerate()
-            .filter_map(|(index, hit)| match hit {
-                FindMatch::Diff { side, line, range, .. } => Some(FindSpan { side: *side, line: *line, range: range.clone(), current: index == self.find.current }),
-                FindMatch::Preview(_) => None,
-            })
-            .collect()
     }
 
     pub(super) fn find_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -334,35 +265,14 @@ impl Grove {
         let Some(workspace) = self.workspace_list.iter_mut().find(|workspace| workspace.id == workspace_id) else {
             return;
         };
-        let split = workspace.state.split;
-        let full = workspace.state.diff_full;
         let Some(file) = workspace.file_map.get_mut(file_key) else {
             return;
         };
-        let Some(stretches) = file.diff.as_ref() else {
-            return;
-        };
-        let layout = if split { DiffLayout::Split } else { DiffLayout::Unified };
-        let open: Vec<usize> = if full {
-            (0..stretches.len()).filter(|index| matches!(stretches[*index], Stretch::Folded(_))).collect()
-        } else {
-            file.diff_open.iter().copied().collect()
-        };
-        let Some(row) = hunk_rows(stretches, layout, &open, !full).get(target).copied() else {
-            return;
-        };
         file.diff_change = Some(target);
-        let scroll = file.diff_scroll.clone();
-        if split {
-            scroll.left().scroll_to_item(row, ScrollStrategy::Center);
-            scroll.right().scroll_to_item(row, ScrollStrategy::Center);
-        } else {
-            scroll.unified().scroll_to_item(row, ScrollStrategy::Center);
-        }
         cx.notify();
     }
 
-    pub(super) fn detail(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn detail(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let message = self.state().mode == Mode::Changes && self.state().file == FileSelection::Message;
         let (title, refresh_id, refresh_label, refresh_target) = if message {
             ("Message", "refresh-message", "Refresh commit message", RefreshTarget::History)
@@ -413,7 +323,7 @@ impl Grove {
                     .child(super::markdown_theme::render(history.message.clone(), &self.settings.preview))
                     .into_any_element()
             } else if let Some(editor) = &self.view().message_editor {
-                editor_view(editor, cx).into_any_element()
+                editor_view(editor, self.settings.editor_always_show_scrollbar, window, cx).into_any_element()
             } else {
                 self.notice("Reading message…")
             };
@@ -475,7 +385,7 @@ impl Grove {
                 _ => file
                     .editor
                     .as_ref()
-                    .map(|editor| editor_view(editor, cx).into_any_element())
+                    .map(|editor| editor_view(editor, self.settings.editor_always_show_scrollbar, window, cx).into_any_element())
                     .unwrap_or_else(|| self.notice(content_notice(&file.data.content))),
             };
             let show_find = self.find.visible && self.find.target == Some(FindTarget::Preview);
@@ -491,6 +401,7 @@ impl Grove {
         }
         let split = self.state().split;
         let full = self.state().diff_full;
+        let split_ratio = self.state().diff_split_ratio;
         let workspace_id = self.view().id;
         let file_key = self.view().file_key.as_ref().unwrap().clone();
         let close_file_key = file_key.clone();
@@ -498,13 +409,12 @@ impl Grove {
         let next_key = file_key.clone();
         let owner = cx.entity().downgrade();
         let close_owner = owner.clone();
+        let code_fold_owner = owner.clone();
+        let split_owner = owner.clone();
+        let code_fold_key = file_key.clone();
+        let folded_code: Vec<(DiffSide, usize)> = file.diff_code_folds.to_vec();
         let workspace = self.active;
-        let diff_layout = if split { DiffLayout::Split } else { DiffLayout::Unified };
-        let open_stretches: Vec<usize> = match (&file.diff, full) {
-            (Some(stretches), true) => (0..stretches.len()).filter(|index| matches!(stretches[*index], Stretch::Folded(_))).collect(),
-            _ => file.diff_open.iter().copied().collect(),
-        };
-        let change_rows: Vec<usize> = file.diff.as_ref().map(|stretches| hunk_rows(stretches, diff_layout, &open_stretches, !full)).unwrap_or_default();
+        let change_rows: Vec<usize> = Vec::new();
         let active_change = file.diff_change.filter(|index| *index < change_rows.len());
         let previous_target = active_change.and_then(|index| index.checked_sub(1));
         let next_target = match active_change {
@@ -557,19 +467,12 @@ impl Grove {
                 .toggled(full)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_diff_context(workspace, !full, cx))),
             )
-            .child(
-                self.icon_button("diff-find", IconName::Search, "Find in diff")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
-            )
             .child(self.refresh_button("refresh-diff", "Refresh diff", RefreshTarget::File, cx));
-        let find_spans = self.diff_find_spans();
-        let show_find = self.find.visible && self.find.target == Some(FindTarget::Diff);
         let body = file
             .diff
             .as_ref()
             .filter(|stretches| !stretches.is_empty())
             .map(|stretches| {
-                // Split links both axes across the two actual pane scroll handles; each pane owns its bars.
                 div()
                     .relative()
                     .size_full()
@@ -579,6 +482,11 @@ impl Grove {
                     .child(
                         DiffViewer::from_stretches("file-diff", file.data.path.to_string_lossy().into_owned(), stretches.clone())
                             .headless()
+                            .gutter_strip(true)
+                            .split_ratio(split_ratio)
+                            .on_split_ratio_change(move |ratio, _, cx| {
+                                let _ = split_owner.update(cx, |this, cx| this.set_diff_split_ratio(workspace_id, ratio, cx));
+                            })
                             .open(
                                 stretches
                                     .iter()
@@ -593,18 +501,18 @@ impl Grove {
                             })
                             // A fully expanded diff reads as plain source: neither fold hints nor hunk range rows disturb it.
                             .fold_controls(!full)
+                            .code_folds(true)
+                            .folded_code(folded_code)
+                            .on_code_fold(move |side, line, _, cx| {
+                                let _ = code_fold_owner.update(cx, |this, cx| this.toggle_diff_code_fold(workspace_id, &code_fold_key, side, line, cx));
+                            })
                             .hunk_headers(!full)
-                            .find_spans(find_spans)
-                            .when(super::markdown::is_markdown(&file.data.path), |viewer| viewer.highlighter(super::markdown::diff_highlighter))
                             .font_family(self.settings.editor.font_family.clone())
                             .font_size(self.settings.editor.font_size)
                             .font_weight(FontWeight(f32::from(self.settings.editor.font_weight)))
                             .line_height(self.settings.editor.line_height)
-                            .layout(if split { DiffLayout::Split } else { DiffLayout::Unified })
-                            .track_scroll(&file.diff_scroll)
-                            .scrollbars(|handle, _, _| Scrollbar::new(handle).id("file-diff-scrollbar").mode(ScrollbarMode::Always).into_any_element()),
+                            .layout(if split { DiffLayout::Split } else { DiffLayout::Unified }),
                     )
-                    .when(show_find, |body| body.child(self.find_overlay(cx)))
                     .into_any_element()
             })
             .unwrap_or_else(|| {
@@ -645,14 +553,49 @@ impl Grove {
     }
 }
 
-fn editor_view(editor: &Entity<CodeEditor>, cx: &App) -> impl IntoElement {
+fn editor_view(editor: &Entity<CodeEditor>, always_show_scrollbar: bool, window: &Window, cx: &App) -> impl IntoElement {
     let scroll_handle = editor.read(cx).scroll_handle();
-    div().relative().size_full().min_w_0().min_h_0().child(editor.clone()).child(
-        div()
-            .absolute()
-            .inset_0()
-            .child(Scrollbar::new(&scroll_handle).id(("editor-scrollbar", editor.entity_id())).mode(ScrollbarMode::Always)),
-    )
+    let id = editor.entity_id().as_u64();
+    let visibility = if always_show_scrollbar { ScrollbarVisibility::Always } else { ScrollbarVisibility::Overflow };
+    let track = cx.theme().scrollbar_track().to_pixels(window.rem_size());
+    div()
+        .size_full()
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(div().relative().flex_1().min_w_0().min_h_0().child(editor.clone()))
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w(track)
+                        .self_stretch()
+                        .child(Scrollbar::new(("editor-scrollbar-y", id), &scroll_handle, Axis::Vertical).visibility(visibility)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .h(track)
+                .min_h_0()
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(Scrollbar::new(("editor-scrollbar-x", id), &scroll_handle, Axis::Horizontal).visibility(visibility)),
+                )
+                .child(div().flex_none().w(track).h_full()),
+        )
 }
 
 fn content_notice(content: &FileContent) -> String {

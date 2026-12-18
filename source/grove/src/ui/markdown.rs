@@ -1,7 +1,5 @@
 use ely_core::forms::Highlight;
 use ely_core::theme::ActiveTheme as _;
-use ely_git::DiffSide;
-use ely_git::Stretch;
 use gpui_kit::App;
 use gpui_kit::FontWeight;
 use markdown::mdast::Node;
@@ -47,19 +45,6 @@ pub(super) fn highlighter(source: &str) -> impl Fn(&str, &App) -> Vec<(Range<usi
     move |line, cx| paint(line_map.get(line).map_or(&[], Vec::as_slice), cx)
 }
 
-/// Prepared once by DiffViewer, using both complete sources before any rows fold.
-pub(super) fn diff_highlighter(stretch_list: &[Stretch]) -> impl Fn(DiffSide, usize, &str, &App) -> Vec<(Range<usize>, Highlight)> + 'static + use<> {
-    let old = diff_source(stretch_list, DiffSide::Old).map(SourceHighlights::new);
-    let new = diff_source(stretch_list, DiffSide::New).map(SourceHighlights::new);
-    move |side, number, text, cx| {
-        let source = match side {
-            DiffSide::Old => &old,
-            DiffSide::New => &new,
-        };
-        paint(source.as_ref().map_or(&[], |source| source.line(number, text)), cx)
-    }
-}
-
 fn paint(span_list: &[Span], cx: &App) -> Vec<(Range<usize>, Highlight)> {
     let syntax = &cx.theme().colors.syntax;
     span_list
@@ -76,32 +61,6 @@ fn paint(span_list: &[Span], cx: &App) -> Vec<(Range<usize>, Highlight)> {
             (range.clone(), highlight)
         })
         .collect()
-}
-
-fn diff_source(stretch_list: &[Stretch], side: DiffSide) -> Option<String> {
-    let mut source = String::new();
-    let mut next = 1;
-    let mut ended = false;
-    for line in stretch_list.iter().flat_map(|stretch| match stretch {
-        Stretch::Hunk { lines, .. } | Stretch::Folded(lines) => lines,
-    }) {
-        let number = match side {
-            DiffSide::Old => line.old,
-            DiffSide::New => line.new,
-        };
-        let Some(number) = number else { continue };
-        // A partial external patch cannot establish the missing fence context.
-        if number != next || ended {
-            return None;
-        }
-        source.push_str(&line.text);
-        ended = line.no_newline;
-        if !ended {
-            source.push('\n');
-        }
-        next += 1;
-    }
-    Some(source)
 }
 
 struct SourceHighlights {
@@ -134,13 +93,6 @@ impl SourceHighlights {
             offset = end + 1;
         }
         Self { source, line_list }
-    }
-
-    fn line(&self, number: usize, text: &str) -> &[Span] {
-        let Some((range, span_list)) = number.checked_sub(1).and_then(|index| self.line_list.get(index)) else {
-            return &[];
-        };
-        if &self.source[range.clone()] == text { span_list } else { &[] }
     }
 }
 
@@ -287,41 +239,6 @@ mod tests {
         let line_map = source_highlights(source);
         assert!(line_map["**相同**"].is_empty());
         assert!(line_map["独有 *字面*"].iter().all(|(_, style)| style.ink == Ink::Code && !style.italic));
-    }
-
-    #[test]
-    fn diff_uses_actual_side_and_line_with_deleted_fences_and_folded_context() {
-        let old = "# Header\n\n```text\n**repeat**\n```\n\n**repeat**\n";
-        let new = "# Header\n\n**repeat**\n\n**repeat**\n";
-        let stretch_list = ely_git::diff(old, new, 0);
-        assert!(stretch_list.iter().any(|stretch| matches!(stretch, Stretch::Folded(_))));
-        assert_eq!(diff_source(&stretch_list, DiffSide::Old).as_deref(), Some(old));
-        assert_eq!(diff_source(&stretch_list, DiffSide::New).as_deref(), Some(new));
-        let old = SourceHighlights::new(old.to_owned());
-        let new = SourceHighlights::new(new.to_owned());
-        assert!(old.line(4, "**repeat**").iter().all(|(_, style)| style.ink == Ink::Code && !style.bold));
-        assert!(old.line(7, "**repeat**").iter().any(|(_, style)| style.ink == Ink::Strong && style.bold));
-        assert!(new.line(3, "**repeat**").iter().any(|(_, style)| style.ink == Ink::Strong && style.bold));
-        assert!(old.line(4, "different line").is_empty());
-    }
-
-    #[test]
-    fn diff_normalizes_crlf_and_keeps_each_sides_real_eof() {
-        let old = "```text\r\n**old**\r\n```";
-        let new = "**new**\r\n";
-        let stretch_list = ely_git::diff(old, new, 0);
-        assert_eq!(diff_source(&stretch_list, DiffSide::Old).as_deref(), Some("```text\n**old**\n```"));
-        assert_eq!(diff_source(&stretch_list, DiffSide::New).as_deref(), Some("**new**\n"));
-        let partial = [Stretch::Folded(vec![ely_git::DiffLine {
-            kind: ely_git::LineKind::Same,
-            old: Some(20),
-            new: Some(30),
-            text: "**unknown fence context**".into(),
-            no_newline: false,
-            words: Vec::new(),
-        }])];
-        assert!(diff_source(&partial, DiffSide::Old).is_none());
-        assert!(diff_source(&partial, DiffSide::New).is_none());
     }
 
     #[test]

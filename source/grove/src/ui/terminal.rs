@@ -94,18 +94,13 @@ impl Grove {
             }
             match event {
                 TerminalEvent::Exited(_) => this.close_terminal(workspace_id, session_id, window, cx),
-                TerminalEvent::Title(title) => {
-                    if session.observe_title(title.clone(), cx) {
+                TerminalEvent::Title(_) => {
+                    let title = terminal.read(cx).program_title().cloned();
+                    if session.observe_title(title, cx) {
                         cx.notify();
                     }
                 }
-                // Cmd-T, Cmd-W and the session switches a terminal app keeps on the keyboard.
-                TerminalEvent::NewSession => this.new_terminal(window, cx),
-                TerminalEvent::Close => this.close_terminal(workspace_id, session_id, window, cx),
-                TerminalEvent::PreviousSession => this.cycle_terminal(workspace_id, session_id, -1, window, cx),
-                TerminalEvent::NextSession => this.cycle_terminal(workspace_id, session_id, 1, window, cx),
                 TerminalEvent::Find => this.open_terminal_find(window, cx),
-                TerminalEvent::FontSize(step) => this.adjust_terminal_font(*step, cx),
                 _ => {}
             }
         });
@@ -152,35 +147,6 @@ impl Grove {
         view.terminal_focus = true;
         self.hydrate_terminals(window, cx);
         cx.notify();
-    }
-
-    /// Cmd-=/-/0 in a terminal changes only that terminal face's size, as Ghostty's does.
-    fn adjust_terminal_font(&mut self, step: i8, cx: &mut Context<Self>) {
-        let current = self.settings.terminal.font_size;
-        let reset = crate::settings::Typography::default().font_size;
-        let next = if step == 0 { reset } else { (current + f32::from(step) * 0.5).clamp(7.0, 24.0) };
-        if (next - current).abs() < f32::EPSILON {
-            return;
-        }
-        let mut value = self.settings.terminal.clone();
-        value.font_size = next;
-        self.set_typography(FontTarget::Terminal, value, cx);
-    }
-
-    /// Selects the session `offset` places from `session_id`, wrapping around the list.
-    fn cycle_terminal(&mut self, workspace_id: usize, session_id: usize, offset: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open || self.view().id != workspace_id {
-            return;
-        }
-        let view = &self.workspace_list[self.active];
-        let Some(position) = session_index(&view.session_list, session_id) else { return };
-        let count = view.session_list.len() as isize;
-        if count < 2 {
-            return;
-        }
-        let next = (position as isize + offset).rem_euclid(count) as usize;
-        let next_id = view.session_list[next].id;
-        self.select_terminal(workspace_id, next_id, window, cx);
     }
 
     fn close_terminal(&mut self, workspace_id: usize, session_id: usize, window: &mut Window, cx: &mut Context<Self>) {

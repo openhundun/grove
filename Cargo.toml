@@ -1,5 +1,4 @@
 [workspace]
-exclude  = ["vendor/ely-editor", "vendor/ely-terminal", "vendor/ely-git"]
 members  = ["source/grove", "source/grove-core", "source/grove-runtime", "source/grove-platform"]
 resolver = "3"
 
@@ -9,14 +8,15 @@ version = "0.1.0"
 
 [workspace.dependencies]
 ely-core       = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom", default-features = false, features = ["fonts"] }
-ely-editor     = { path = "vendor/ely-editor" }
+ely-editor     = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom" }
+ely-git        = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom" }
 ely-settings   = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom" }
-ely-git        = { path = "vendor/ely-git" }
-ely-terminal   = { path = "vendor/ely-terminal" }
-gpui-kit       = { version = "=0.13.0" }
+ely-terminal   = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom" }
+gpui-kit       = { version = "=1.0.0" }
 grove-core     = { path = "source/grove-core" }
 grove-platform = { path = "source/grove-platform" }
 grove-runtime  = { path = "source/grove-runtime" }
+jiff           = "0.2"
 markdown       = { version = "=1.0.0" }
 notify         = { version = "=9.0.0" }
 rust-embed     = { version = "=8.14.0", features = ["include-exclude", "interpolate-folder-path", "debug-embed"] }
@@ -27,13 +27,8 @@ smol           = { version = "=2.0.2" }
 opt-level = 1
 
 [patch.crates-io]
-gpui-pre         = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "0a82813795f95dc1c66ac444c1dd4ee5f2b2eb56" }
-gpui-pre-windows = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "0a82813795f95dc1c66ac444c1dd4ee5f2b2eb56" }
-gpui-pre-macos   = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "0a82813795f95dc1c66ac444c1dd4ee5f2b2eb56" }
-gpui-pre-linux   = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "0a82813795f95dc1c66ac444c1dd4ee5f2b2eb56" }
-gpui-pre-d3d11   = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "0a82813795f95dc1c66ac444c1dd4ee5f2b2eb56" }
-
-[patch."https://github.com/icefery/Ely-GPUI-Components.git"]
-ely-editor   = { path = "vendor/ely-editor" }
-ely-git      = { path = "vendor/ely-git" }
-ely-terminal = { path = "vendor/ely-terminal" }
+gpui                    = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "c8ea0b55e96eedc072b68d6348d72ce0d252040f" }
+gpui_platform_windows   = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "c8ea0b55e96eedc072b68d6348d72ce0d252040f" }
+gpui_platform_macos     = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "c8ea0b55e96eedc072b68d6348d72ce0d252040f" }
+gpui_platform_linux     = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "c8ea0b55e96eedc072b68d6348d72ce0d252040f" }
+gpui_renderer_d3d11     = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "c8ea0b55e96eedc072b68d6348d72ce0d252040f" }

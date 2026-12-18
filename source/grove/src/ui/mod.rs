@@ -19,8 +19,14 @@ use ely_core::overlays::Dialog;
 use ely_core::primitives::FocusScope;
 use ely_editor::CodeEditor;
 use ely_editor::LineNumbers;
+use ely_git::Blame;
+use ely_git::BlameAlignment;
+use ely_git::BlameAuthor;
+use ely_git::BlameColumn;
+use ely_git::BlameLayout;
+use ely_git::BlameTime;
+use ely_git::BlameView;
 use ely_git::DiffLayout;
-use ely_git::DiffScrollHandle;
 use ely_git::DiffSide;
 use ely_git::DiffViewer;
 use ely_git::Stretch;
@@ -39,6 +45,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use grove_core::data::*;
 use grove_runtime::bus;
+use jiff::Timestamp;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -114,8 +121,8 @@ struct FileView {
     _editor_observation: Option<Subscription>,
     diff: Option<Rc<Vec<Stretch>>>,
     diff_open: HashSet<usize>,
+    diff_code_folds: Vec<(DiffSide, usize)>,
     diff_change: Option<usize>,
-    diff_scroll: DiffScrollHandle,
     markdown_preview: bool,
     error: Option<String>,
     hydrated: bool,
@@ -247,15 +254,13 @@ impl Render for MemoryMeter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FindTarget {
     Preview,
-    Diff,
     Terminal,
 }
 
-/// One hit in the detail surface: a preview byte range or a visible diff row.
+/// One hit in the detail surface.
 #[derive(Clone, Debug)]
 enum FindMatch {
     Preview(Range<usize>),
-    Diff { row: usize, side: DiffSide, line: usize, range: Range<usize> },
 }
 
 #[derive(Default)]
@@ -443,10 +448,15 @@ impl Grove {
     fn set_diff_layout(&mut self, workspace: usize, split: bool, cx: &mut Context<Self>) {
         self.workspace_list[workspace].state.split = split;
         self.settings.diff_panel.view_mode = if split { DiffViewMode::Split } else { DiffViewMode::Unified };
-        if self.find.visible && self.find.target == Some(FindTarget::Diff) {
-            self.recompute_find(cx);
-        }
         self.persist_settings(cx);
+    }
+
+    fn set_diff_split_ratio(&mut self, workspace: usize, ratio: f32, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace_list.get_mut(workspace) else {
+            return;
+        };
+        workspace.state.diff_split_ratio = ratio;
+        cx.notify();
     }
 
     fn set_diff_context(&mut self, workspace: usize, full: bool, cx: &mut Context<Self>) {
@@ -458,9 +468,6 @@ impl Grove {
             }
         }
         self.settings.diff_panel.context_mode = if full { DiffContextMode::Full } else { DiffContextMode::Collapsed };
-        if self.find.visible && self.find.target == Some(FindTarget::Diff) {
-            self.recompute_find(cx);
-        }
         self.persist_settings(cx);
     }
 
@@ -472,11 +479,23 @@ impl Grove {
             return;
         };
         if matches!(file.diff.as_ref().and_then(|diff| diff.get(stretch)), Some(Stretch::Folded(_))) && file.diff_open.insert(stretch) {
-            if self.find.visible && self.find.target == Some(FindTarget::Diff) {
-                self.recompute_find(cx);
-            }
             cx.notify();
         }
+    }
+
+    fn toggle_diff_code_fold(&mut self, workspace_id: usize, key: &FileKey, side: DiffSide, line: usize, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace_list.iter_mut().find(|workspace| workspace.id == workspace_id) else {
+            return;
+        };
+        let Some(file) = workspace.file_map.get_mut(key) else {
+            return;
+        };
+        if let Some(index) = file.diff_code_folds.iter().position(|target| *target == (side, line)) {
+            file.diff_code_folds.remove(index);
+        } else {
+            file.diff_code_folds.push((side, line));
+        }
+        cx.notify();
     }
 
     fn close_diff_context(&mut self, workspace_id: usize, key: &FileKey, stretch: usize, cx: &mut Context<Self>) {
@@ -498,9 +517,6 @@ impl Grove {
         }
         if let Some(file) = view.file_map.get_mut(key) {
             file.diff_open.remove(&stretch);
-        }
-        if self.find.visible && self.find.target == Some(FindTarget::Diff) {
-            self.recompute_find(cx);
         }
         cx.notify();
     }
@@ -871,8 +887,8 @@ impl Grove {
                             _editor_observation: None,
                             diff: None,
                             diff_open: HashSet::new(),
+                            diff_code_folds: Vec::new(),
                             diff_change: None,
-                            diff_scroll: DiffScrollHandle::default(),
                             markdown_preview: false,
                             error: None,
                             hydrated: false,
@@ -1110,9 +1126,10 @@ impl Grove {
                     .font_size(typography.font_size)
                     .font_weight(FontWeight(typography.font_weight as f32))
                     .line_height(typography.line_height)
+                    .gutter_strip(true)
+                    .adaptive_gutter(true)
                     .read_only()
                     .read_only_notice(false)
-                    .show_caret(false)
             }));
         }
         let Some(file) = view.file_key.as_ref().and_then(|key| view.file_map.get_mut(key)) else {
@@ -1144,9 +1161,10 @@ impl Grove {
                     .font_size(self.settings.editor.font_size)
                     .font_weight(FontWeight(self.settings.editor.font_weight as f32))
                     .line_height(self.settings.editor.line_height)
+                    .gutter_strip(true)
+                    .adaptive_gutter(true)
                     .read_only()
-                    .read_only_notice(false)
-                    .show_caret(false);
+                    .read_only_notice(false);
                 if is_markdown {
                     editor.highlighter(markdown::highlighter(source))
                 } else if let Some(syntax) = syntax {
@@ -1157,10 +1175,9 @@ impl Grove {
             }));
             if let Some(editor) = &file.editor {
                 file._editor_observation = Some(cx.observe(editor, |_, _, cx| cx.notify()));
-                // Preview attribution lives in the gutter, one column left of the numbers.
-                let blame = blame_label_list(source, &file.data.blame);
-                if blame.iter().any(Option::is_some) {
-                    editor.update(cx, |editor, cx| editor.set_blame(blame, cx));
+                // Preview attribution is the reusable upstream blame view in its own gutter column.
+                if let Some(column) = blame_column(source, &file.data.blame) {
+                    editor.update(cx, |editor, cx| editor.set_gutter_column(Some(Box::new(column)), cx));
                 }
             }
         }
@@ -1349,34 +1366,38 @@ pub(super) fn copy_path_menu(repository_root: &Path, workspace_root: &Path, abso
     item_list
 }
 
-/// Attribution per source line for the preview gutter; unchanged lines keep no label.
-fn blame_label_list(source: &str, blame: &[BlameLine]) -> Vec<Option<ely_editor::Blame>> {
-    let mut label_list = vec![None; source.split('\n').count()];
+/// Upstream BlameView mounted as the preview gutter, showing author and absolute date.
+fn blame_column(source: &str, blame: &[BlameLine]) -> Option<BlameView> {
+    let line_count = source.lines().count();
+    let mut owners = vec![None; line_count];
+    let mut blames = Vec::new();
     for line in blame {
-        let Some(slot) = label_list.get_mut(line.line.saturating_sub(1)) else { continue };
+        let Some(slot) = owners.get_mut(line.line.saturating_sub(1)) else { continue };
         if line.uncommitted {
-            *slot = Some(ely_editor::Blame { author: "Uncommitted".into(), date: None });
             continue;
         }
-        *slot = Some(ely_editor::Blame { author: line.author.clone().into(), date: Some(blame_date(line.time, line.timezone).into()) });
+        let entry = Blame {
+            commit: line.oid.clone().into(),
+            author: line.author.clone().into(),
+            when: String::new().into(),
+            subject: line.summary.clone().into(),
+            age: 0.0,
+            avatar: None,
+            timestamp: Timestamp::from_second(line.time).ok(),
+            offset_minutes: line.timezone,
+        };
+        blames.push(entry);
+        *slot = Some(blames.len() - 1);
     }
-    label_list
-}
-
-/// The author's local calendar date, without a date/time dependency.
-fn blame_date(timestamp: i64, timezone_minutes: i32) -> String {
-    let seconds = timestamp + i64::from(timezone_minutes) * 60;
-    let days = seconds.div_euclid(86_400) + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days - era * 146_097;
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month + 2) / 5 + 1;
-    let month = month + if month < 10 { 3 } else { -9 };
-    let year = year + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
+    if blames.is_empty() {
+        return None;
+    }
+    let layout = BlameLayout::new()
+        .columns([BlameColumn::Author, BlameColumn::Date])
+        .time(BlameTime::Absolute)
+        .author(BlameAuthor::Name)
+        .alignment(BlameAlignment::Columns);
+    Some(BlameView::sparse("grove-blame", source.to_string(), owners, blames).layout(layout))
 }
 
 /// Shows a path in Finder; Grove is a macOS-only application.
@@ -1449,7 +1470,7 @@ impl Render for Grove {
                                 .h(px(row))
                                 .flex_shrink_0()
                                 .overflow_hidden()
-                                .child(self.detail(cx)),
+                                .child(self.detail(window, cx)),
                         )
                         .children(lower_right.map(|panel| {
                             div()

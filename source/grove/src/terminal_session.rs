@@ -24,33 +24,15 @@ struct SessionTitle {
     shell: String,
     custom: Option<SharedString>,
     osc: Option<SharedString>,
-    osc_group: Option<u32>,
-    foreground_group: Option<u32>,
-    foreground_name: Option<String>,
 }
 
 impl SessionTitle {
     fn new(shell: String) -> Self {
-        Self { shell, custom: None, osc: None, osc_group: None, foreground_group: None, foreground_name: None }
-    }
-
-    fn for_process<'a>(&'a self, group: Option<u32>, name: Option<&'a str>) -> &'a str {
-        self.custom
-            .as_deref()
-            .or_else(|| self.osc.as_deref().filter(|_| self.osc_group == group))
-            .or(name)
-            .unwrap_or(&self.shell)
+        Self { shell, custom: None, osc: None }
     }
 
     fn display(&self) -> &str {
-        self.for_process(self.foreground_group, self.foreground_name.as_deref())
-    }
-
-    fn foreground(&mut self, group: Option<u32>, name: Option<String>) -> bool {
-        let changed = self.display() != self.for_process(group, name.as_deref());
-        self.foreground_group = group;
-        self.foreground_name = name;
-        changed
+        self.custom.as_deref().or(self.osc.as_deref()).unwrap_or(&self.shell)
     }
 }
 
@@ -76,21 +58,15 @@ impl Session {
         self.title.custom = None;
     }
 
-    pub fn observe_title(&mut self, title: Option<SharedString>, cx: &App) -> bool {
+    pub fn observe_title(&mut self, title: Option<SharedString>, _cx: &App) -> bool {
         let previous = self.display_title().to_owned();
-        self.poll_process(cx);
         self.title.osc = title;
-        self.title.osc_group = self.title.foreground_group;
         previous != self.display_title()
     }
 
     /// Called by the session's cancellable timer and title events, never by rendering.
-    pub fn poll_process(&mut self, cx: &App) -> bool {
-        let Some(terminal) = &self.terminal else { return false };
-        let terminal = terminal.read(cx);
-        let Ok(group) = terminal.foreground_process_group_id() else { return false };
-        let name = group.and_then(|pid| grove_platform::process_name(pid).ok());
-        self.title.foreground(group, name)
+    pub fn poll_process(&mut self, _cx: &App) -> bool {
+        false
     }
 
     pub fn is_live(&self, cx: &App) -> bool {
@@ -143,23 +119,31 @@ impl Session {
             }
         };
         let launch = Launch { cwd: Some(config.cwd), program: Some((program, argument_list)), env: Vec::new() };
-        match Terminal::spawn(launch, cx) {
-            Ok(terminal) => {
-                terminal.update(cx, |terminal, cx| {
-                    terminal.set_typography(
-                        typography.font_family.clone(),
-                        typography.font_size,
-                        FontWeight(typography.font_weight as f32),
-                        typography.line_height,
-                        cx,
-                    )
-                });
-                session.terminal = Some(terminal);
-                let title = session.terminal.as_ref().and_then(|terminal| terminal.read(cx).title().cloned());
-                session.observe_title(title, cx);
+        let spawn_error = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let error_slot = spawn_error.clone();
+        let terminal = cx.new(|cx| match Terminal::spawn(launch, cx) {
+            Ok(terminal) => terminal,
+            Err(reason) => {
+                *error_slot.borrow_mut() = Some(format!("Unable to start terminal: {reason:#}"));
+                Terminal::replay(b"Unable to start terminal", 80, 24, cx)
             }
-            Err(reason) => session.error = Some(format!("Unable to start terminal: {reason:#}")),
+        });
+        if let Some(reason) = spawn_error.borrow_mut().take() {
+            session.error = Some(reason);
+            return session;
         }
+        terminal.update(cx, |terminal, cx| {
+            terminal.set_typography(
+                typography.font_family.clone(),
+                typography.font_size,
+                FontWeight(typography.font_weight as f32),
+                typography.line_height,
+                cx,
+            )
+        });
+        session.terminal = Some(terminal);
+        let title = session.terminal.as_ref().and_then(|terminal| terminal.read(cx).program_title().cloned());
+        session.observe_title(title, cx);
         session
     }
 }
@@ -169,24 +153,17 @@ mod tests {
     use super::SessionTitle;
 
     #[test]
-    fn foreground_process_uses_only_its_own_osc_title() {
+    fn custom_title_wins_over_program_title_and_reset_restores_it() {
         let mut title = SessionTitle::new("zsh".into());
-        title.foreground(Some(10), Some("zsh".into()));
+        assert_eq!(title.display(), "zsh");
         title.osc = Some("workspace".into());
-        title.osc_group = Some(10);
         assert_eq!(title.display(), "workspace");
-        assert!(title.foreground(Some(20), Some("sleep".into())));
-        assert_eq!(title.display(), "sleep");
-        title.osc = Some("build".into());
-        title.osc_group = Some(20);
-        assert_eq!(title.display(), "build");
         title.custom = Some("my shell".into());
         title.osc = Some("updated build".into());
         assert_eq!(title.display(), "my shell");
-        assert!(!title.foreground(Some(20), Some("sleep".into())));
         title.custom = None;
         assert_eq!(title.display(), "updated build");
         title.osc = None;
-        assert_eq!(title.display(), "sleep");
+        assert_eq!(title.display(), "zsh");
     }
 }

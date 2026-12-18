@@ -13,6 +13,7 @@ gpui-kit       = { workspace = true }
 grove-core     = { workspace = true }
 grove-platform = { workspace = true }
 grove-runtime  = { workspace = true }
+jiff           = { workspace = true }
 markdown       = { workspace = true }
 notify         = { workspace = true }
 rust-embed     = { workspace = true }
