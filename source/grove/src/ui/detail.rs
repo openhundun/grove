@@ -1,5 +1,5 @@
 use super::*;
-use ely_core::layout::{ScrollModel, ScrollPlace, ScrollSource, Scrollbar, ScrollbarVisibility};
+use ely_core::layout::{Scrollbar, ScrollbarVisibility};
 use ely_core::theme::ActiveTheme as _;
 use ely_editor::FindOptions;
 use ely_editor::FindWidget;
@@ -8,7 +8,6 @@ use gpui::Axis;
 use gpui::Hsla;
 use gpui::rgba;
 use gpui_kit::component::Disableable as _;
-use std::rc::Rc;
 
 impl Grove {
     /// The visible detail surface a find box can search right now.
@@ -553,53 +552,6 @@ impl Grove {
     }
 }
 
-struct EditorScroll {
-    handle: gpui::ScrollHandle,
-    extra: gpui::Pixels,
-}
-
-impl ScrollModel for EditorScroll {
-    fn place(&self, axis: Axis, _: &App) -> Option<ScrollPlace> {
-        let view = self.handle.bounds().size;
-        let max = self.handle.max_offset();
-        let offset = self.handle.offset();
-        let (view_len, reach, scrolled) = match axis {
-            Axis::Vertical => (view.height, max.y, -offset.y),
-            Axis::Horizontal => (view.width, max.x, -offset.x),
-        };
-        if reach <= gpui::Pixels::ZERO {
-            return None;
-        }
-        Some(ScrollPlace {
-            span: view_len + self.extra,
-            shown: view_len / (view_len + reach),
-            passed: (scrolled / reach).clamp(0.0, 1.0),
-        })
-    }
-
-    fn span(&self, axis: Axis, _: &App) -> Option<gpui::Pixels> {
-        let view = self.handle.bounds().size;
-        let view_len = match axis {
-            Axis::Vertical => view.height,
-            Axis::Horizontal => view.width,
-        };
-        (view_len > gpui::Pixels::ZERO).then_some(view_len + self.extra)
-    }
-
-    fn set(&self, axis: Axis, ratio: f32, _: &mut App) {
-        let max = self.handle.max_offset();
-        let offset = self.handle.offset();
-        self.handle.set_offset(match axis {
-            Axis::Vertical => gpui::point(offset.x, -(max.y * ratio)),
-            Axis::Horizontal => gpui::point(-(max.x * ratio), offset.y),
-        });
-    }
-
-    fn offset(&self, _: &App) -> gpui::Point<gpui::Pixels> {
-        self.handle.offset()
-    }
-}
-
 fn editor_view(editor: &Entity<CodeEditor>, settings: &crate::settings::Settings, window: &Window, cx: &App) -> AnyElement {
     let scroll_handle = editor.read(cx).scroll_handle();
     let id = editor.entity_id().as_u64();
@@ -612,66 +564,43 @@ fn editor_view(editor: &Entity<CodeEditor>, settings: &crate::settings::Settings
     let inset = settings.editor_scrollbar_inset;
     let thickness = cx.theme().scrollbar_thickness().to_pixels(window.rem_size());
     let track = if inset { cx.theme().scrollbar_track().to_pixels(window.rem_size()) } else { thickness };
-    if inset {
-        return div()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(div().relative().flex_1().min_w_0().min_h_0().child(editor.clone()))
-                    .child(
-                        div().relative().flex_none().w(track).self_stretch().child(
-                            Scrollbar::new(("editor-scrollbar-y", id), &scroll_handle, Axis::Vertical)
-                                .visibility(visibility)
-                                .rounded(rounded)
-                                .inset(true),
-                        ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .h(track)
-                    .min_h_0()
-                    .child(
-                        div().relative().flex_1().min_w_0().h_full().child(
-                            Scrollbar::new(("editor-scrollbar-x", id), &scroll_handle, Axis::Horizontal)
-                                .visibility(visibility)
-                                .rounded(rounded)
-                                .inset(true),
-                        ),
-                    )
-                    .child(div().flex_none().w(track).h_full()),
-            )
-            .into_any_element();
-    }
-    let vertical = ScrollSource::Model(Rc::new(EditorScroll { handle: scroll_handle.clone(), extra: track }));
-    let horizontal = ScrollSource::Model(Rc::new(EditorScroll { handle: scroll_handle, extra: track }));
     div()
-        .relative()
         .size_full()
         .min_w_0()
         .min_h_0()
-        .child(div().size_full().min_w_0().min_h_0().pr(track).pb(track).child(editor.clone()))
+        .flex()
+        .flex_col()
         .child(
-            Scrollbar::new(("editor-scrollbar-y", id), vertical, Axis::Vertical)
-                .visibility(visibility)
-                .rounded(rounded)
-                .inset(false),
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(div().relative().flex_1().min_w_0().min_h_0().child(editor.clone()))
+                .child(
+                    div().relative().flex_none().w(track).self_stretch().child(
+                        Scrollbar::new(("editor-scrollbar-y", id), &scroll_handle, Axis::Vertical)
+                            .visibility(visibility)
+                            .rounded(rounded)
+                            .inset(inset),
+                    ),
+                ),
         )
         .child(
-            Scrollbar::new(("editor-scrollbar-x", id), horizontal, Axis::Horizontal)
-                .visibility(visibility)
-                .rounded(rounded)
-                .inset(false),
+            div()
+                .flex()
+                .flex_none()
+                .h(track)
+                .min_h_0()
+                .child(
+                    div().relative().flex_1().min_w_0().h_full().child(
+                        Scrollbar::new(("editor-scrollbar-x", id), &scroll_handle, Axis::Horizontal)
+                            .visibility(visibility)
+                            .rounded(rounded)
+                            .inset(inset),
+                    ),
+                )
+                .child(div().flex_none().w(track).h_full()),
         )
         .into_any_element()
 }
