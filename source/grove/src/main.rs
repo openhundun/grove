@@ -91,7 +91,6 @@ fn configure_ely(cx: &mut App) {
     palette.fg_muted = rgb(0x6e6e73).into();
     palette.accent = rgb(0x0071e3).into();
     palette.focus = rgb(0x0071e3).into();
-    palette.selection = rgb(0xeaf2fd).into();
     ElyTheme::set_palette(Mode::Light, Some(palette), cx);
     ElyTheme::set_mode_now(Mode::Light, cx);
     let theme = cx.global_mut::<ElyTheme>();
