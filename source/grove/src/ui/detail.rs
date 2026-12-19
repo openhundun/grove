@@ -472,45 +472,79 @@ impl Grove {
             .as_ref()
             .filter(|stretches| !stretches.is_empty())
             .map(|stretches| {
+                let visibility = if self.settings.editor_always_show_scrollbar {
+                    ScrollbarVisibility::Always
+                } else {
+                    ScrollbarVisibility::Overflow
+                };
+                let rounded = self.settings.editor_scrollbar_rounded;
+                let inset = self.settings.editor_scrollbar_inset;
+                let thickness = cx.theme().scrollbar_thickness().to_pixels(window.rem_size());
+                let track = if inset { cx.theme().scrollbar_track().to_pixels(window.rem_size()) } else { thickness };
+                let diff = DiffViewer::from_stretches("file-diff", file.data.path.to_string_lossy().into_owned(), stretches.clone())
+                    .headless()
+                    .gutter_strip(true)
+                    .track_scroll(&file.diff_scroll)
+                    .split_ratio(split_ratio)
+                    .on_split_ratio_change(move |ratio, _, cx| {
+                        let _ = split_owner.update(cx, |this, cx| this.set_diff_split_ratio(workspace_id, ratio, cx));
+                    })
+                    .open(
+                        stretches
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, stretch)| (matches!(stretch, Stretch::Folded(_)) && (full || file.diff_open.contains(&index))).then_some(index)),
+                    )
+                    .on_open(move |stretch, _, cx| {
+                        let _ = owner.update(cx, |this, cx| this.open_diff_context(workspace_id, &file_key, stretch, cx));
+                    })
+                    .on_close(move |stretch, _, cx| {
+                        let _ = close_owner.update(cx, |this, cx| this.close_diff_context(workspace_id, &close_file_key, stretch, cx));
+                    })
+                    // A fully expanded diff reads as plain source: neither fold hints nor hunk range rows disturb it.
+                    .fold_controls(!full)
+                    .code_folds(true)
+                    .folded_code(folded_code)
+                    .on_code_fold(move |side, line, _, cx| {
+                        let _ = code_fold_owner.update(cx, |this, cx| this.toggle_diff_code_fold(workspace_id, &code_fold_key, side, line, cx));
+                    })
+                    .hunk_headers(!full)
+                    .font_family(self.settings.editor.font_family.clone())
+                    .font_size(self.settings.editor.font_size)
+                    .font_weight(FontWeight(f32::from(self.settings.editor.font_weight)))
+                    .line_height(self.settings.editor.line_height)
+                    .layout(if split { DiffLayout::Split } else { DiffLayout::Unified });
                 div()
-                    .relative()
                     .size_full()
                     .min_w_0()
                     .min_h_0()
-                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
                     .child(
-                        DiffViewer::from_stretches("file-diff", file.data.path.to_string_lossy().into_owned(), stretches.clone())
-                            .headless()
-                            .gutter_strip(true)
-                            .split_ratio(split_ratio)
-                            .on_split_ratio_change(move |ratio, _, cx| {
-                                let _ = split_owner.update(cx, |this, cx| this.set_diff_split_ratio(workspace_id, ratio, cx));
-                            })
-                            .open(
-                                stretches
-                                    .iter()
-                                    .enumerate()
-                                    .filter_map(|(index, stretch)| (matches!(stretch, Stretch::Folded(_)) && (full || file.diff_open.contains(&index))).then_some(index)),
+                        div().flex().flex_1().min_w_0().min_h_0().child(div().relative().flex_1().min_w_0().min_h_0().child(diff)).child(
+                            div().relative().flex_none().w(track).self_stretch().child(
+                                Scrollbar::new("file-diff-scrollbar-y", &file.diff_scroll, Axis::Vertical)
+                                    .visibility(visibility)
+                                    .rounded(rounded)
+                                    .inset(inset),
+                            ),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .h(track)
+                            .min_h_0()
+                            .child(
+                                div().relative().flex_1().min_w_0().h_full().child(
+                                    Scrollbar::new("file-diff-scrollbar-x", &file.diff_scroll, Axis::Horizontal)
+                                        .visibility(visibility)
+                                        .rounded(rounded)
+                                        .inset(inset),
+                                ),
                             )
-                            .on_open(move |stretch, _, cx| {
-                                let _ = owner.update(cx, |this, cx| this.open_diff_context(workspace_id, &file_key, stretch, cx));
-                            })
-                            .on_close(move |stretch, _, cx| {
-                                let _ = close_owner.update(cx, |this, cx| this.close_diff_context(workspace_id, &close_file_key, stretch, cx));
-                            })
-                            // A fully expanded diff reads as plain source: neither fold hints nor hunk range rows disturb it.
-                            .fold_controls(!full)
-                            .code_folds(true)
-                            .folded_code(folded_code)
-                            .on_code_fold(move |side, line, _, cx| {
-                                let _ = code_fold_owner.update(cx, |this, cx| this.toggle_diff_code_fold(workspace_id, &code_fold_key, side, line, cx));
-                            })
-                            .hunk_headers(!full)
-                            .font_family(self.settings.editor.font_family.clone())
-                            .font_size(self.settings.editor.font_size)
-                            .font_weight(FontWeight(f32::from(self.settings.editor.font_weight)))
-                            .line_height(self.settings.editor.line_height)
-                            .layout(if split { DiffLayout::Split } else { DiffLayout::Unified }),
+                            .child(div().flex_none().w(track).h_full()),
                     )
                     .into_any_element()
             })
