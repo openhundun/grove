@@ -479,12 +479,11 @@ impl Grove {
                 };
                 let rounded = self.settings.editor_scrollbar_rounded;
                 let inset = self.settings.editor_scrollbar_inset;
-                let thickness = cx.theme().scrollbar_thickness().to_pixels(window.rem_size());
-                let track = if inset { cx.theme().scrollbar_track().to_pixels(window.rem_size()) } else { thickness };
-                let diff = DiffViewer::from_stretches("file-diff", file.data.path.to_string_lossy().into_owned(), stretches.clone())
+                DiffViewer::from_stretches("file-diff", file.data.path.to_string_lossy().into_owned(), stretches.clone())
                     .headless()
                     .gutter_strip(true)
                     .track_scroll(&file.diff_scroll)
+                    .scrollbar_style(rounded, inset, visibility)
                     .split_ratio(split_ratio)
                     .on_split_ratio_change(move |ratio, _, cx| {
                         let _ = split_owner.update(cx, |this, cx| this.set_diff_split_ratio(workspace_id, ratio, cx));
@@ -513,39 +512,7 @@ impl Grove {
                     .font_size(self.settings.editor.font_size)
                     .font_weight(FontWeight(f32::from(self.settings.editor.font_weight)))
                     .line_height(self.settings.editor.line_height)
-                    .layout(if split { DiffLayout::Split } else { DiffLayout::Unified });
-                div()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div().flex().flex_1().min_w_0().min_h_0().child(div().relative().flex_1().min_w_0().min_h_0().child(diff)).child(
-                            div().relative().flex_none().w(track).self_stretch().child(
-                                Scrollbar::new("file-diff-scrollbar-y", &file.diff_scroll, Axis::Vertical)
-                                    .visibility(visibility)
-                                    .rounded(rounded)
-                                    .inset(inset),
-                            ),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .h(track)
-                            .min_h_0()
-                            .child(
-                                div().relative().flex_1().min_w_0().h_full().child(
-                                    Scrollbar::new("file-diff-scrollbar-x", &file.diff_scroll, Axis::Horizontal)
-                                        .visibility(visibility)
-                                        .rounded(rounded)
-                                        .inset(inset),
-                                ),
-                            )
-                            .child(div().flex_none().w(track).h_full()),
-                    )
+                    .layout(if split { DiffLayout::Split } else { DiffLayout::Unified })
                     .into_any_element()
             })
             .unwrap_or_else(|| {
