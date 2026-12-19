@@ -184,6 +184,12 @@ pub struct BlameLine {
     pub uncommitted: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct DiffBlame {
+    pub old: Vec<BlameLine>,
+    pub new: Vec<BlameLine>,
+}
+
 #[derive(Clone, Debug)]
 pub struct FileData {
     pub path: PathBuf,
@@ -193,6 +199,8 @@ pub struct FileData {
     /// Loaded only for filesystem previews, against the text in `content`.
     pub blame: Vec<BlameLine>,
     pub blame_notice: Option<String>,
+    /// Loaded for revision diffs, blaming each displayed side at its own revision.
+    pub diff_blame: Option<DiffBlame>,
 }
 
 #[derive(Clone, Debug)]

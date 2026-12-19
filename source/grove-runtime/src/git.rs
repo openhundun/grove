@@ -657,6 +657,7 @@ pub fn file(root: &Path, path: &Path, revision: Option<Revision>, file: &Path) -
     };
     let mut patch = None;
     let mut notice = None;
+    let mut old_path = None;
     if let Some(revision) = &revision {
         if matches!(content, FileContent::Binary) {
             notice = Some("Binary or non-UTF-8 content cannot be displayed as a text diff.".into());
@@ -665,6 +666,7 @@ pub fn file(root: &Path, path: &Path, revision: Option<Revision>, file: &Path) -
         } else {
             let history = history(root, &path, revision.clone())?;
             let change = history.file_list.iter().find(|change| change.path == file);
+            old_path = change.and_then(|change| change.old_path.clone());
             let unmerged = change.is_some_and(|change| change.status == 'U');
             if unmerged && *revision == Revision::Staged {
                 notice = Some("The index is unmerged and has no staged text side. View Unstaged to compare our branch with the working file, or resolve and stage the conflict.".into());
@@ -718,7 +720,67 @@ pub fn file(root: &Path, path: &Path, revision: Option<Revision>, file: &Path) -
         }
     }
     let (blame, blame_notice) = if revision.is_none() { working_blame(&path, file, &content) } else { (Vec::new(), None) };
-    Ok(FileData { path: file.to_path_buf(), content, patch, notice, blame, blame_notice })
+    let diff_blame = revision.as_ref().map(|revision| diff_blame(&path, file, revision, old_path.as_deref().unwrap_or(file), &content));
+    Ok(FileData { path: file.to_path_buf(), content, patch, notice, blame, blame_notice, diff_blame })
+}
+
+fn side_text(content: &FileContent) -> Option<&str> {
+    match content {
+        FileContent::Text(source) => Some(source),
+        _ => None,
+    }
+}
+
+fn diff_blame(path: &Path, file: &Path, revision: &Revision, old_path: &Path, content: &FileContent) -> DiffBlame {
+    let mut result = DiffBlame::default();
+    match revision {
+        Revision::Unstaged => {
+            let old_content = blob(path, OsString::from(":"), old_path);
+            if let Some(source) = side_text(&old_content) {
+                result.old = blame(path, old_path, source).unwrap_or_default();
+            }
+            if let Some(source) = side_text(content) {
+                result.new = blame(path, file, source).unwrap_or_default();
+            }
+        }
+        Revision::Staged => {
+            let old_content = blob(path, OsString::from("HEAD:"), old_path);
+            if let Some(source) = side_text(&old_content) {
+                result.old = blame_revision(path, old_path, "HEAD", source).unwrap_or_default();
+            }
+            if let Some(source) = side_text(content) {
+                result.new = blame(path, file, source).unwrap_or_default();
+            }
+        }
+        Revision::Comparison(base) => {
+            if let Ok(merge) = comparison_merge(path, base) {
+                let old_content = blob(path, OsString::from(format!("{merge}:")), old_path);
+                if let Some(source) = side_text(&old_content) {
+                    result.old = blame_revision(path, old_path, &merge, source).unwrap_or_default();
+                }
+            }
+            if let Some(source) = side_text(content) {
+                result.new = blame(path, file, source).unwrap_or_default();
+            }
+        }
+        Revision::Commit(oid) => {
+            if let Ok(oid) = resolve(path, oid) {
+                let parent = line(path, &["rev-list", "--parents", "-1", &oid])
+                    .ok()
+                    .and_then(|value| value.split_whitespace().nth(1).map(str::to_owned));
+                if let Some(parent) = parent {
+                    let old_content = blob(path, OsString::from(format!("{parent}:")), old_path);
+                    if let Some(source) = side_text(&old_content) {
+                        result.old = blame_revision(path, old_path, &parent, source).unwrap_or_default();
+                    }
+                }
+                if let Some(source) = side_text(content) {
+                    result.new = blame_revision(path, file, &oid, source).unwrap_or_default();
+                }
+            }
+        }
+    }
+    result
 }
 
 fn working_blame(path: &Path, file: &Path, content: &FileContent) -> (Vec<BlameLine>, Option<String>) {
@@ -748,6 +810,36 @@ fn working_blame(path: &Path, file: &Path, content: &FileContent) -> (Vec<BlameL
 }
 
 fn blame(path: &Path, file: &Path, source: &str) -> Result<Vec<BlameLine>, String> {
+    blame_with_contents(path, file, source)
+}
+
+fn blame_revision(path: &Path, file: &Path, revision: &str, source: &str) -> Result<Vec<BlameLine>, String> {
+    let mut child = read_only_git_command(path)
+        .args(["blame", "--line-porcelain", "--root", "--encoding=UTF-8", "--no-ext-diff", "--no-textconv", "--ignore-revs-file="])
+        .arg(revision)
+        .arg("--")
+        .arg(file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("git blame: {error}"))?;
+    let mut stdout = BufReader::new(child.stdout.take().expect("piped Git blame stdout"));
+    std::thread::scope(|scope| {
+        let output_task = scope.spawn(move || child.wait_with_output());
+        let blame_result = parse_blame(&mut stdout, source);
+        let drain_result = std::io::copy(&mut stdout, &mut std::io::sink()).map_err(|error| format!("git blame stdout: {error}"));
+        let output = output_task
+            .join()
+            .map_err(|_| "Git blame process reader panicked".to_owned())?
+            .map_err(|error| format!("git blame: {error}"))?;
+        checked(output)?;
+        drain_result?;
+        blame_result
+    })
+}
+
+fn blame_with_contents(path: &Path, file: &Path, source: &str) -> Result<Vec<BlameLine>, String> {
     // --contents defaults to HEAD. An explicit HEAD is rejected by older Git versions.
     let mut child = read_only_git_command(path)
         .args([

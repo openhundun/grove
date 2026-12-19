@@ -356,6 +356,33 @@ fn binary_sides_and_forced_binary_patches_are_not_displayed_as_text() {
 }
 
 #[test]
+fn diff_blame_attributes_each_side_at_its_own_revision() {
+    let fixture = GitFixture::new();
+    fixture.write("file.txt", "first\nsecond\n");
+    let root = fixture.commit("root");
+    fixture.write("file.txt", "first\nchanged\n");
+    let change = fixture.commit("change");
+    let data = fixture.file(Revision::Commit(change.clone()), "file.txt");
+    let blame = data.diff_blame.expect("diff blame");
+    assert_eq!(blame.old.iter().map(|line| line.oid.as_str()).collect::<Vec<_>>(), vec![root.as_str(), root.as_str()]);
+    assert_eq!(blame.new.iter().map(|line| line.oid.as_str()).collect::<Vec<_>>(), vec![root.as_str(), change.as_str()]);
+    assert!(blame.new.iter().all(|line| !line.uncommitted));
+    fixture.write("file.txt", "edited\nchanged\n");
+    let data = fixture.file(Revision::Unstaged, "file.txt");
+    let blame = data.diff_blame.expect("diff blame");
+    assert_eq!(blame.old.iter().map(|line| line.oid.as_str()).collect::<Vec<_>>(), vec![root.as_str(), change.as_str()]);
+    assert!(blame.old.iter().all(|line| !line.uncommitted));
+    assert!(blame.new[0].uncommitted);
+    assert!(!blame.new[1].uncommitted);
+    fixture.git(&["add", "file.txt"]);
+    let data = fixture.file(Revision::Staged, "file.txt");
+    let blame = data.diff_blame.expect("diff blame");
+    assert!(blame.old.iter().all(|line| !line.uncommitted));
+    assert!(blame.new[0].uncommitted);
+    assert!(!blame.new[1].uncommitted);
+}
+
+#[test]
 fn filesystem_blame_maps_committed_and_modified_utf8_working_lines() {
     let fixture = GitFixture::new();
     let name = "space 名\nfile.txt";

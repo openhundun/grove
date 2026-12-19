@@ -6,6 +6,7 @@ use ely_editor::FindWidget;
 use ely_editor::find_all;
 use gpui::Axis;
 use gpui::Hsla;
+use gpui::ScrollStrategy;
 use gpui::rgba;
 use gpui_kit::component::Disableable as _;
 
@@ -264,10 +265,20 @@ impl Grove {
         let Some(workspace) = self.workspace_list.iter_mut().find(|workspace| workspace.id == workspace_id) else {
             return;
         };
+        let (split, full) = (workspace.state.split, workspace.state.diff_full);
         let Some(file) = workspace.file_map.get_mut(file_key) else {
             return;
         };
+        let Some(stretches) = file.diff.clone() else {
+            return;
+        };
+        let open = open_stretches(&stretches, &file.diff_open, full);
+        let rows = diff_change_rows(stretches, open, file.diff_code_folds.clone(), split, full);
+        let Some(row) = rows.get(target).copied() else {
+            return;
+        };
         file.diff_change = Some(target);
+        file.diff_scroll.scroll_to_item(row, ScrollStrategy::Center);
         cx.notify();
     }
 
@@ -400,6 +411,7 @@ impl Grove {
         }
         let split = self.state().split;
         let full = self.state().diff_full;
+        let blame_on = self.state().diff_blame;
         let split_ratio = self.state().diff_split_ratio;
         let workspace_id = self.view().id;
         let file_key = self.view().file_key.as_ref().unwrap().clone();
@@ -413,7 +425,14 @@ impl Grove {
         let code_fold_key = file_key.clone();
         let folded_code: Vec<(DiffSide, usize)> = file.diff_code_folds.to_vec();
         let workspace = self.active;
-        let change_rows: Vec<usize> = Vec::new();
+        let open = file.diff.as_ref().map(|stretches| open_stretches(stretches, &file.diff_open, full)).unwrap_or_default();
+        let change_rows = file
+            .diff
+            .as_ref()
+            .map(|stretches| diff_change_rows(stretches.clone(), open.clone(), folded_code.clone(), split, full))
+            .unwrap_or_default();
+        let blame_old = if blame_on { file.diff_blame_old.clone() } else { None };
+        let blame_new = if blame_on { file.diff_blame_new.clone() } else { None };
         let active_change = file.diff_change.filter(|index| *index < change_rows.len());
         let previous_target = active_change.and_then(|index| index.checked_sub(1));
         let next_target = match active_change {
@@ -466,6 +485,11 @@ impl Grove {
                 .toggled(full)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_diff_context(workspace, !full, cx))),
             )
+            .child(
+                self.icon_button("diff-blame", IconName::GitBranch, if blame_on { "Hide blame" } else { "Show blame" })
+                    .toggled(blame_on)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_diff_blame(workspace, !blame_on, cx))),
+            )
             .child(self.refresh_button("refresh-diff", "Refresh diff", RefreshTarget::File, cx));
         let body = file
             .diff
@@ -479,8 +503,9 @@ impl Grove {
                 };
                 let rounded = self.settings.editor_scrollbar_rounded;
                 let inset = self.settings.editor_scrollbar_inset;
-                DiffViewer::from_stretches("file-diff", file.data.path.to_string_lossy().into_owned(), stretches.clone())
+                let viewer = DiffViewer::from_stretches("file-diff", file.data.path.to_string_lossy().into_owned(), stretches.clone())
                     .headless()
+                    .show_caret(self.settings.editor_show_caret)
                     .gutter_strip(true)
                     .track_scroll(&file.diff_scroll)
                     .scrollbar_style(rounded, inset, visibility)
@@ -488,12 +513,7 @@ impl Grove {
                     .on_split_ratio_change(move |ratio, _, cx| {
                         let _ = split_owner.update(cx, |this, cx| this.set_diff_split_ratio(workspace_id, ratio, cx));
                     })
-                    .open(
-                        stretches
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(index, stretch)| (matches!(stretch, Stretch::Folded(_)) && (full || file.diff_open.contains(&index))).then_some(index)),
-                    )
+                    .open(open.iter().copied())
                     .on_open(move |stretch, _, cx| {
                         let _ = owner.update(cx, |this, cx| this.open_diff_context(workspace_id, &file_key, stretch, cx));
                     })
@@ -512,8 +532,10 @@ impl Grove {
                     .font_size(self.settings.editor.font_size)
                     .font_weight(FontWeight(f32::from(self.settings.editor.font_weight)))
                     .line_height(self.settings.editor.line_height)
-                    .layout(if split { DiffLayout::Split } else { DiffLayout::Unified })
-                    .into_any_element()
+                    .layout(if split { DiffLayout::Split } else { DiffLayout::Unified });
+                let viewer = if let Some(blame) = blame_old.clone() { viewer.blame(DiffSide::Old, blame) } else { viewer };
+                let viewer = if let Some(blame) = blame_new.clone() { viewer.blame(DiffSide::New, blame) } else { viewer };
+                viewer.into_any_element()
             })
             .unwrap_or_else(|| {
                 if let Some(error) = file.error.as_ref().or(file.data.notice.as_ref()) {
@@ -551,6 +573,27 @@ impl Grove {
             .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().child(body))
             .into_any_element()
     }
+}
+
+fn open_stretches(stretches: &[Stretch], diff_open: &HashSet<usize>, full: bool) -> Vec<usize> {
+    stretches
+        .iter()
+        .enumerate()
+        .filter_map(|(index, stretch)| (matches!(stretch, Stretch::Folded(_)) && (full || diff_open.contains(&index))).then_some(index))
+        .collect()
+}
+
+fn diff_change_rows(stretches: Rc<Vec<Stretch>>, open: Vec<usize>, folded_code: Vec<(DiffSide, usize)>, split: bool, full: bool) -> Vec<usize> {
+    DiffViewer::from_stretches("file-diff-changes", "file", stretches)
+        .headless()
+        .layout(if split { DiffLayout::Split } else { DiffLayout::Unified })
+        .open(open)
+        .on_close(|_, _, _| {})
+        .fold_controls(!full)
+        .code_folds(true)
+        .folded_code(folded_code)
+        .hunk_headers(!full)
+        .change_rows()
 }
 
 fn editor_view(editor: &Entity<CodeEditor>, settings: &crate::settings::Settings, window: &Window, cx: &App) -> AnyElement {

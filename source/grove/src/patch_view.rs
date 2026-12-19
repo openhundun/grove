@@ -72,6 +72,34 @@ pub fn parse(patch: &str) -> Result<Rc<Vec<Stretch>>, &'static str> {
     Ok(Rc::new(stretch_list))
 }
 
+fn put_side_line<'a>(lines: &mut Vec<Option<&'a str>>, number: usize, text: &'a str) {
+    if lines.len() < number {
+        lines.resize(number, None);
+    }
+    lines[number - 1] = Some(text);
+}
+
+/// 按两侧真实行号拼出旧侧和新侧文本，供委托 blame 列使用。
+pub fn side_texts(stretches: &[Stretch]) -> (String, String) {
+    let mut old_lines: Vec<Option<&str>> = Vec::new();
+    let mut new_lines: Vec<Option<&str>> = Vec::new();
+    for stretch in stretches {
+        let line_list = match stretch {
+            Stretch::Hunk { lines, .. } | Stretch::Folded(lines) => lines,
+        };
+        for line in line_list {
+            if let Some(number) = line.old {
+                put_side_line(&mut old_lines, number, &line.text);
+            }
+            if let Some(number) = line.new {
+                put_side_line(&mut new_lines, number, &line.text);
+            }
+        }
+    }
+    let join = |lines: Vec<Option<&str>>| lines.into_iter().map(Option::unwrap_or_default).collect::<Vec<_>>().join("\n");
+    (join(old_lines), join(new_lines))
+}
+
 /// 无文本变化时将实际文件内容作为一个折叠段，保留 CR 和真实行号。
 pub fn unchanged(source: &str) -> Rc<Vec<Stretch>> {
     let line_list: Vec<DiffLine> = source
@@ -490,5 +518,15 @@ mod tests {
         assert_eq!((middle[0].old, middle[0].new), (Some(12), Some(11)));
         assert!(removed.iter().all(|line| line.kind != LineKind::Added && line.words.is_empty()));
         assert!(added.iter().all(|line| line.kind != LineKind::Removed && line.words.is_empty()));
+    }
+
+    #[test]
+    fn side_texts_preserve_real_line_numbers_for_blame() {
+        let stretches = parse("@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n").unwrap();
+        let (old, new) = side_texts(&stretches);
+        assert_eq!(old, "one\ntwo\nthree");
+        assert_eq!(new, "one\nTWO\nthree");
+        let added = parse("@@ -0,0 +1,2 @@\n+first\n+second\n").unwrap();
+        assert_eq!(side_texts(&added), (String::new(), "first\nsecond".to_owned()));
     }
 }
