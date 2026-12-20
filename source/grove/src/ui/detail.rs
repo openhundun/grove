@@ -1,6 +1,5 @@
 use super::*;
 use ely_core::layout::{Scrollbar, ScrollbarVisibility};
-use ely_core::theme::ActiveTheme as _;
 use ely_editor::FindOptions;
 use ely_editor::FindWidget;
 use ely_editor::find_all;
@@ -352,6 +351,9 @@ impl Grove {
             let preview = markdown && file.markdown_preview;
             let workspace_id = self.view().id;
             let file_key = self.view().file_key.as_ref().unwrap().clone();
+            let blame_on = self.state().file_blame;
+            let blame_available = file.blame_column.is_some();
+            let show_file_blame = file.editor.is_some() && !preview;
             let head = self
                 .chrome("Preview")
                 .child(div().flex_1())
@@ -374,6 +376,15 @@ impl Grove {
                                 cx.notify();
                             }
                         })),
+                    )
+                })
+                .when(show_file_blame, |head| {
+                    head.child(
+                        self.icon_button("file-blame", IconName::GitBranch, if blame_on { "Hide blame" } else { "Show blame" })
+                            .toggled(blame_on)
+                            .disabled(!blame_available)
+                            .when(!blame_available, |button| button.opacity(0.35))
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_file_blame(workspace_id, !blame_on, cx))),
                     )
                 })
                 .child(
@@ -533,6 +544,11 @@ impl Grove {
                     .font_weight(FontWeight(f32::from(self.settings.editor.font_weight)))
                     .line_height(self.settings.editor.line_height)
                     .layout(if split { DiffLayout::Split } else { DiffLayout::Unified });
+                let viewer = if let Some(highlighter) = file.diff_highlighter.clone() {
+                    viewer.highlighter(highlighter)
+                } else {
+                    viewer
+                };
                 let viewer = if let Some(blame) = blame_old.clone() { viewer.blame(DiffSide::Old, blame) } else { viewer };
                 let viewer = if let Some(blame) = blame_new.clone() { viewer.blame(DiffSide::New, blame) } else { viewer };
                 viewer.into_any_element()

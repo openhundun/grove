@@ -1,5 +1,6 @@
 use ely_core::forms::Highlight;
 use ely_core::theme::ActiveTheme as _;
+use ely_git::DiffHighlighter;
 use gpui_kit::App;
 use gpui_kit::FontWeight;
 use markdown::mdast::Node;
@@ -7,6 +8,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ink {
@@ -43,6 +45,13 @@ pub(super) fn is_markdown(path: &Path) -> bool {
 pub(super) fn highlighter(source: &str) -> impl Fn(&str, &App) -> Vec<(Range<usize>, Highlight)> + 'static {
     let line_map = source_highlights(source);
     move |line, cx| paint(line_map.get(line).map_or(&[], Vec::as_slice), cx)
+}
+
+/// Highlighters for both sides of a diff share one line map; a line whose
+/// Markdown spans differ between sides, or between occurrences, stays plain.
+pub(super) fn diff_highlighter(old: &str, new: &str) -> DiffHighlighter {
+    let line_map = diff_source_highlights(old, new);
+    Rc::new(move |line: &str, cx: &App| paint(line_map.get(line).map_or(&[], Vec::as_slice), cx))
 }
 
 fn paint(span_list: &[Span], cx: &App) -> Vec<(Range<usize>, Highlight)> {
@@ -96,9 +105,8 @@ impl SourceHighlights {
     }
 }
 
-fn source_highlights(source: &str) -> HashMap<String, Vec<Span>> {
+fn add_source_highlights(line_map: &mut HashMap<String, Vec<Span>>, source: &str) {
     let parsed = SourceHighlights::new(source.to_owned());
-    let mut line_map: HashMap<String, Vec<Span>> = HashMap::new();
     for (range, span_list) in parsed.line_list {
         let line = &parsed.source[range];
         if let Some(existing) = line_map.get_mut(line) {
@@ -110,6 +118,18 @@ fn source_highlights(source: &str) -> HashMap<String, Vec<Span>> {
             line_map.insert(line.to_owned(), span_list);
         }
     }
+}
+
+fn source_highlights(source: &str) -> HashMap<String, Vec<Span>> {
+    let mut line_map = HashMap::new();
+    add_source_highlights(&mut line_map, source);
+    line_map
+}
+
+fn diff_source_highlights(old: &str, new: &str) -> HashMap<String, Vec<Span>> {
+    let mut line_map = HashMap::new();
+    add_source_highlights(&mut line_map, old);
+    add_source_highlights(&mut line_map, new);
     line_map
 }
 
@@ -239,6 +259,17 @@ mod tests {
         let line_map = source_highlights(source);
         assert!(line_map["**相同**"].is_empty());
         assert!(line_map["独有 *字面*"].iter().all(|(_, style)| style.ink == Ink::Code && !style.italic));
+    }
+
+    #[test]
+    fn diff_highlights_merge_both_sides_and_clear_conflicts() {
+        let old = "# 共同\n```text\n**相同**\n```\n**旧**";
+        let new = "# 共同\n**相同**\n## 新";
+        let line_map = diff_source_highlights(old, new);
+        assert_eq!(line_map["# 共同"][0].1.ink, Ink::Heading);
+        assert_eq!(line_map["**旧**"][0].1.ink, Ink::Strong);
+        assert_eq!(line_map["## 新"][0].1.ink, Ink::Heading);
+        assert!(line_map["**相同**"].is_empty());
     }
 
     #[test]

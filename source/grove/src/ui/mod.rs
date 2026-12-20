@@ -17,6 +17,7 @@ use ely_core::forms::TextInput;
 use ely_core::menus::MenuItem;
 use ely_core::overlays::Dialog;
 use ely_core::primitives::FocusScope;
+use ely_core::theme::ActiveTheme as _;
 use ely_editor::CodeEditor;
 use ely_editor::LineNumbers;
 use ely_git::Blame;
@@ -26,6 +27,7 @@ use ely_git::BlameColumn;
 use ely_git::BlameLayout;
 use ely_git::BlameTime;
 use ely_git::BlameView;
+use ely_git::DiffHighlighter;
 use ely_git::DiffLayout;
 use ely_git::DiffSide;
 use ely_git::DiffViewer;
@@ -126,6 +128,8 @@ struct FileView {
     diff_change: Option<usize>,
     diff_blame_old: Option<BlameView>,
     diff_blame_new: Option<BlameView>,
+    diff_highlighter: Option<DiffHighlighter>,
+    blame_column: Option<BlameView>,
     markdown_preview: bool,
     error: Option<String>,
     hydrated: bool,
@@ -479,6 +483,24 @@ impl Grove {
             return;
         };
         workspace.state.diff_blame = blame;
+        cx.notify();
+    }
+
+    fn set_file_blame(&mut self, workspace_id: usize, blame: bool, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace_list.iter_mut().find(|workspace| workspace.id == workspace_id) else {
+            return;
+        };
+        workspace.state.file_blame = blame;
+        let (editor, column) = match workspace.file_key.as_ref().and_then(|key| workspace.file_map.get(key)) {
+            Some(file) => (file.editor.clone(), blame.then(|| file.blame_column.clone()).flatten()),
+            None => (None, None),
+        };
+        if let Some(editor) = editor {
+            match column {
+                Some(column) => editor.update(cx, |editor, cx| editor.set_gutter_column(Some(Box::new(column)), cx)),
+                None => editor.update(cx, |editor, cx| editor.set_gutter_column(None, cx)),
+            }
+        }
         cx.notify();
     }
 
@@ -903,6 +925,8 @@ impl Grove {
                             diff_change: None,
                             diff_blame_old: None,
                             diff_blame_new: None,
+                            diff_highlighter: None,
+                            blame_column: None,
                             markdown_preview: false,
                             error: None,
                             hydrated: false,
@@ -1147,6 +1171,7 @@ impl Grove {
                     .show_caret(self.settings.editor_show_caret)
             }));
         }
+        let file_blame = view.state.file_blame;
         let Some(file) = view.file_key.as_ref().and_then(|key| view.file_map.get_mut(key)) else {
             return;
         };
@@ -1154,8 +1179,8 @@ impl Grove {
             return;
         }
         file.hydrated = true;
+        let is_markdown = markdown::is_markdown(&file.data.path);
         if let FileContent::Text(source) = &file.data.content {
-            let is_markdown = markdown::is_markdown(&file.data.path);
             let language = if is_markdown {
                 "markdown"
             } else {
@@ -1189,10 +1214,12 @@ impl Grove {
                     editor.highlighter(|_, _| Vec::new())
                 }
             }));
+            let column = blame_view("grove-blame", source, &file.data.blame, cx);
+            file.blame_column = column;
             if let Some(editor) = &file.editor {
                 file._editor_observation = Some(cx.observe(editor, |_, _, cx| cx.notify()));
                 // Preview attribution is the reusable upstream blame view in its own gutter column.
-                if let Some(column) = blame_view("grove-blame", source, &file.data.blame, false) {
+                if file_blame && let Some(column) = file.blame_column.clone() {
                     editor.update(cx, |editor, cx| editor.set_gutter_column(Some(Box::new(column)), cx));
                 }
             }
@@ -1213,16 +1240,19 @@ impl Grove {
                 Err(error) => file.error = Some(format!("Unable to display this patch: {error}")),
             }
         }
-        let blame_pair = file.diff.as_ref().zip(file.data.diff_blame.as_ref()).map(|(stretches, blame)| {
-            let (old_text, new_text) = crate::patch_view::side_texts(stretches);
-            (
-                blame_view("grove-diff-blame-old", &old_text, &blame.old, true),
-                blame_view("grove-diff-blame-new", &new_text, &blame.new, true),
-            )
-        });
-        if let Some((old, new)) = blame_pair {
-            file.diff_blame_old = old;
-            file.diff_blame_new = new;
+        if is_markdown || file.data.diff_blame.is_some() {
+            let side_texts = file.diff.as_ref().map(|stretches| crate::patch_view::side_texts(stretches));
+            if is_markdown && let Some((old_text, new_text)) = &side_texts {
+                file.diff_highlighter = Some(markdown::diff_highlighter(old_text, new_text));
+            }
+            if let Some((old_text, new_text)) = &side_texts
+                && let Some(blame) = file.data.diff_blame.as_ref()
+            {
+                let old = blame_view("grove-diff-blame-old", old_text, &blame.old, cx);
+                let new = blame_view("grove-diff-blame-new", new_text, &blame.new, cx);
+                file.diff_blame_old = old;
+                file.diff_blame_new = new;
+            }
         }
     }
     fn chrome(&self, title: &'static str) -> Div {
@@ -1394,15 +1424,15 @@ pub(super) fn copy_path_menu(repository_root: &Path, workspace_root: &Path, abso
 }
 
 /// Upstream BlameView mounted as a gutter column, showing author and absolute date.
-fn blame_view(id: impl Into<gpui_kit::ElementId>, source: &str, blame: &[BlameLine], include_uncommitted: bool) -> Option<BlameView> {
+fn blame_view(id: impl Into<gpui_kit::ElementId>, source: &str, blame: &[BlameLine], cx: &App) -> Option<BlameView> {
     let line_count = source.lines().count();
     let mut owners = vec![None; line_count];
     let mut blames = Vec::new();
     for line in blame {
-        let Some(slot) = owners.get_mut(line.line.saturating_sub(1)) else { continue };
-        if line.uncommitted && !include_uncommitted {
+        if line.uncommitted {
             continue;
         }
+        let Some(slot) = owners.get_mut(line.line.saturating_sub(1)) else { continue };
         let entry = Blame {
             commit: line.oid.clone().into(),
             author: line.author.clone().into(),
@@ -1410,7 +1440,7 @@ fn blame_view(id: impl Into<gpui_kit::ElementId>, source: &str, blame: &[BlameLi
             subject: line.summary.clone().into(),
             age: 0.0,
             avatar: None,
-            timestamp: (!line.uncommitted).then(|| Timestamp::from_second(line.time).ok()).flatten(),
+            timestamp: Timestamp::from_second(line.time).ok(),
             offset_minutes: line.timezone,
         };
         blames.push(entry);
@@ -1424,7 +1454,7 @@ fn blame_view(id: impl Into<gpui_kit::ElementId>, source: &str, blame: &[BlameLi
         .time(BlameTime::Absolute)
         .author(BlameAuthor::Name)
         .alignment(BlameAlignment::Columns);
-    Some(BlameView::sparse(id, source.to_string(), owners, blames).layout(layout))
+    Some(BlameView::sparse(id, source.to_string(), owners, blames).layout(layout).font_family(cx.theme().mono_family.clone()))
 }
 
 /// Shows a path in Finder; Grove is a macOS-only application.
