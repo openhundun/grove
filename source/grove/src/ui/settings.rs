@@ -38,7 +38,6 @@ use gpui_kit::SharedString;
 use gpui_kit::Styled as _;
 use gpui_kit::WeakEntity;
 use gpui_kit::Window;
-
 use gpui_kit::base::v_flex;
 use gpui_kit::div;
 use gpui_kit::px;

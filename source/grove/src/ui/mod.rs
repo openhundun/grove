@@ -1168,7 +1168,7 @@ impl Grove {
                     .adaptive_gutter(true)
                     .read_only()
                     .read_only_notice(false)
-                    .show_caret(self.settings.editor_show_caret)
+                    .show_caret(false)
             }));
         }
         let file_blame = view.state.file_blame;
@@ -1205,7 +1205,7 @@ impl Grove {
                     .adaptive_gutter(true)
                     .read_only()
                     .read_only_notice(false)
-                    .show_caret(self.settings.editor_show_caret);
+                    .show_caret(false);
                 if is_markdown {
                     editor.highlighter(markdown::highlighter(source))
                 } else if let Some(syntax) = syntax {

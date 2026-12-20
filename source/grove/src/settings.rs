@@ -6,7 +6,7 @@
 //! - `editor.always_show_scrollbar`（布尔值，默认 `true`）控制编辑器横向和纵向滚动条是否始终显示。
 //! - `editor.scrollbar_rounded`（布尔值，默认 `false`）控制滚动条两端是否为圆角。
 //! - `editor.scrollbar_inset`（布尔值，默认 `false`）控制滚动条四周是否保留半宽间距。
-//! - `editor.show_caret`（布尔值，默认 `true`）控制编辑器是否显示光标。
+//! - `editor.show_caret` 已废弃并忽略：编辑器和 Diff 始终不显示光标；旧配置中的布尔值仍可加载。
 //! - `repository_panel`、`changes_panel`、`file_panel` 同时包含排版、`indent_size`（0–48 px）和 `view_mode`（`tree` 或 `flat`）。
 //! - 排版字段为 `font_family`、`font_size`（6–72 px）、`font_weight`（整数 100–900）、`line_height`（相对值 0.8–3.0）。
 //! - `diff_panel.view_mode` 为 `unified` 或 `split`，`diff_panel.context_mode` 为 `collapsed` 或 `full`。
@@ -225,7 +225,6 @@ impl DiffPanelSettings {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub editor: Typography,
-    pub editor_show_caret: bool,
     pub editor_always_show_scrollbar: bool,
     pub editor_scrollbar_rounded: bool,
     pub editor_scrollbar_inset: bool,
@@ -247,7 +246,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             editor: Typography::default(),
-            editor_show_caret: true,
             editor_always_show_scrollbar: true,
             editor_scrollbar_rounded: false,
             editor_scrollbar_inset: false,
@@ -315,7 +313,6 @@ impl Settings {
 
     fn save_to_path(&self, path: &Path) -> Result<(), String> {
         let mut editor = self.editor.to_json();
-        editor.insert("show_caret".into(), self.editor_show_caret.into());
         editor.insert("always_show_scrollbar".into(), self.editor_always_show_scrollbar.into());
         editor.insert("scrollbar_rounded".into(), self.editor_scrollbar_rounded.into());
         editor.insert("scrollbar_inset".into(), self.editor_scrollbar_inset.into());
@@ -383,10 +380,9 @@ impl Settings {
             ],
         )?;
         let defaults = Self::default();
-        let (editor, editor_show_caret, editor_always_show_scrollbar, editor_scrollbar_rounded, editor_scrollbar_inset) = editor_from_json(
+        let (editor, editor_always_show_scrollbar, editor_scrollbar_rounded, editor_scrollbar_inset) = editor_from_json(
             root,
             defaults.editor,
-            defaults.editor_show_caret,
             defaults.editor_always_show_scrollbar,
             defaults.editor_scrollbar_rounded,
             defaults.editor_scrollbar_inset,
@@ -398,7 +394,6 @@ impl Settings {
         let (files, file_panel) = PanelSettings::from_json(root, "file_panel", defaults.files, defaults.file_panel)?;
         Ok(Self {
             editor,
-            editor_show_caret,
             editor_always_show_scrollbar,
             editor_scrollbar_rounded,
             editor_scrollbar_inset,
@@ -429,7 +424,6 @@ impl Settings {
         };
         Ok(Self {
             editor: legacy_typography(root, "editor", defaults.editor)?,
-            editor_show_caret: defaults.editor_show_caret,
             editor_always_show_scrollbar: defaults.editor_always_show_scrollbar,
             editor_scrollbar_rounded: defaults.editor_scrollbar_rounded,
             editor_scrollbar_inset: defaults.editor_scrollbar_inset,
@@ -453,16 +447,9 @@ fn json_group<'a>(root: &'a Map<String, Value>, component: &str) -> Result<Optio
     root.get(component).map(|value| value.as_object().ok_or_else(|| format!("{component} must be an object"))).transpose()
 }
 
-fn editor_from_json(
-    root: &Map<String, Value>,
-    defaults: Typography,
-    default_show_caret: bool,
-    default_scrollbar: bool,
-    default_rounded: bool,
-    default_inset: bool,
-) -> Result<(Typography, bool, bool, bool, bool), String> {
+fn editor_from_json(root: &Map<String, Value>, defaults: Typography, default_scrollbar: bool, default_rounded: bool, default_inset: bool) -> Result<(Typography, bool, bool, bool), String> {
     let Some(group) = json_group(root, "editor")? else {
-        return Ok((defaults, default_show_caret, default_scrollbar, default_rounded, default_inset));
+        return Ok((defaults, default_scrollbar, default_rounded, default_inset));
     };
     known_fields(
         group,
@@ -479,9 +466,10 @@ fn editor_from_json(
         ],
     )?;
     let typography = Typography::from_group(group, "editor", defaults)?;
+    // Retired caret visibility remains a valid boolean field for existing configuration files.
+    let _ = editor_flag(group, "show_caret", false)?;
     Ok((
         typography,
-        editor_flag(group, "show_caret", default_show_caret)?,
         editor_flag(group, "always_show_scrollbar", default_scrollbar)?,
         editor_flag(group, "scrollbar_rounded", default_rounded)?,
         editor_flag(group, "scrollbar_inset", default_inset)?,
@@ -594,7 +582,6 @@ mod tests {
             settings.editor,
             Typography { font_family: "  Unavailable user font  ".into(), font_size: 17.5, font_weight: 400, line_height: 1.0 }
         );
-        assert!(settings.editor_show_caret);
         assert!(settings.editor_always_show_scrollbar);
         assert!(!settings.editor_scrollbar_rounded);
         assert!(!settings.editor_scrollbar_inset);
@@ -732,7 +719,6 @@ mod tests {
         ];
         let replacement = Typography { font_family: "Replacement family".into(), font_size: 21.5, font_weight: 750, line_height: 2.25 };
         let path_list = TestPaths::new();
-        assert!(!initial.editor_show_caret);
         assert!(!initial.editor_always_show_scrollbar);
         assert!(initial.editor_scrollbar_rounded);
         assert!(initial.editor_scrollbar_inset);
@@ -766,17 +752,11 @@ mod tests {
             assert_eq!(error, None);
             assert_eq!(reloaded, settings);
         }
-        for show_caret in [false, true] {
-            let mut settings = initial.clone();
-            settings.editor_show_caret = show_caret;
-            settings.save_to_path(&path_list.config).expect("save caret visibility");
-            let saved: Value = serde_json::from_slice(&fs::read(&path_list.config).expect("read saved caret settings")).expect("caret settings JSON");
-            assert_eq!(saved["editor"]["show_caret"], show_caret);
-            let (reloaded, error) = Settings::load_from_paths(&path_list.config, &path_list.legacy).expect("reload caret visibility");
-            assert_eq!(error, None);
-            assert_eq!(reloaded.editor_show_caret, show_caret);
-            assert_eq!(reloaded, settings);
-        }
+        let legacy_caret = Settings::from_json(br#"{"editor":{"show_caret":true}}"#).expect("retired caret setting remains loadable");
+        assert_eq!(legacy_caret, Settings::default());
+        initial.save_to_path(&path_list.config).expect("save preferences without retired caret setting");
+        let saved: Value = serde_json::from_slice(&fs::read(&path_list.config).expect("read saved preferences")).expect("saved preferences JSON");
+        assert!(saved["editor"].get("show_caret").is_none());
         assert!(!path_list.legacy.exists());
     }
     #[test]
@@ -827,8 +807,7 @@ mod tests {
         assert_eq!(canonical["changes_panel"]["font_family"], "Changes family");
         assert_eq!(canonical["file_panel"]["indent_size"], 31.5);
         assert_eq!(canonical["repository_panel"]["view_mode"], "tree");
-        assert!(settings.editor_show_caret);
-        assert_eq!(canonical["editor"]["show_caret"], true);
+        assert!(canonical["editor"].get("show_caret").is_none());
         assert_eq!(canonical["editor"]["always_show_scrollbar"], true);
         assert!(canonical.get("changes").is_none());
         assert!(canonical.get("files").is_none());
@@ -853,7 +832,6 @@ mod tests {
         assert_eq!(settings.editor, Typography { font_family: "Editor family".into(), ..Typography::default() });
         assert_eq!(settings.preview, Typography { font_weight: 650, ..Typography::default() });
         assert_eq!(settings.terminal, Typography::default());
-        assert!(settings.editor_show_caret);
         assert!(settings.editor_always_show_scrollbar);
         assert_eq!(settings.commits, Settings::default().commits);
         assert_eq!(settings.ui, Typography { font_family: "Custom UI".into(), font_size: 12.0, font_weight: 600, line_height: 1.75 });

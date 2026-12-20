@@ -1,6 +1,10 @@
 use super::*;
 use ely_core::forms::Run as MenuRun;
+use ely_core::layout::Scrollbar;
 use ely_core::overlays::Popover;
+use gpui::Axis;
+use gpui::ScrollHandle;
+use gpui_kit::ElementId;
 
 /// The spacer between two table columns; at the commits face it reads as one or two letters.
 const COLUMN_GAP: f32 = 8.;
@@ -507,6 +511,10 @@ const COMPARE_BOX_MIN_WIDTH: f32 = 64.;
 /// The comparison row's own spacing: the gap between its children and the arrow between the pairs.
 const COMPARE_ROW_GAP: f32 = 5.;
 const COMPARE_ARROW_WIDTH: f32 = 12.;
+/// Compact comparison menu rows and body padding; long branch lists scroll within one screen.
+const COMPARE_MENU_ROW_HEIGHT: f32 = 20.;
+const COMPARE_MENU_ROW_PADDING: f32 = 6.;
+const COMPARE_MENU_BODY_PADDING: f32 = 2.;
 
 /// A comparison dropdown: `trigger` opens a text-only panel exactly as wide as the box. A row
 /// press runs its action and closes the panel; a press outside, and Escape, close it too.
@@ -524,26 +532,42 @@ fn compare_menu(
     Popover::with_opener(
         id,
         move |toggle| trigger(toggle),
-        move |close, window, _cx| {
+        move |close, window, cx| {
             // ely's popover surface pads its body by p_3 and draws a 1px border. Keep the side
             // padding for the row inset, but cancel the vertical padding: a menu is rows, not a
             // card, so only the small body padding and the border separate rows from its edges.
             let rem = window.rem_size();
             let pad = f32::from(rems(0.75).to_pixels(rem));
             let body_width = (box_width - pad * 2. - 2.).max(80.);
-            let mut body = v_flex().w(px(body_width)).py(px(4.)).mt(px(-pad)).mb(px(-pad)).refine_style(&style);
+            let row_count = row_list.len();
+            let content_height = row_count as f32 * COMPARE_MENU_ROW_HEIGHT;
+            let max_height = f32::from(cx.theme().list_max_height().to_pixels(rem));
+            let list_height = content_height.min(max_height);
+            let overflowing = content_height > max_height;
+            let track = cx.theme().scrollbar_track().to_pixels(rem);
+            let key = ElementId::from(id);
+            let scroll = window.use_keyed_state((key.clone(), "compare-menu-scroll"), cx, |_, _| ScrollHandle::new()).read(cx).clone();
+            let mut rows = v_flex()
+                .id((key.clone(), "compare-menu-rows"))
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h(px(list_height))
+                .overflow_y_scroll()
+                .track_scroll(&scroll);
             for (index, (label, run)) in row_list.into_iter().enumerate() {
                 let close = close.clone();
-                body = body.child(
+                rows = rows.child(
                     div()
                         .id((id, index))
                         .role(Role::MenuItem)
                         .aria_label(label.clone())
                         .flex()
+                        .flex_shrink_0()
                         .items_center()
-                        .h(px(24.))
-                        .px(px(8.))
-                        .rounded(px(4.))
+                        .h(px(COMPARE_MENU_ROW_HEIGHT))
+                        .px(px(COMPARE_MENU_ROW_PADDING))
+                        .rounded(px(3.))
                         .cursor_pointer()
                         .text_color(rgb(SECONDARY))
                         .hover(|this| this.bg(rgb(SURFACE)))
@@ -553,6 +577,18 @@ fn compare_menu(
                             close(window, cx);
                         })
                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label)),
+                );
+            }
+            let mut body = h_flex().w(px(body_width)).py(px(COMPARE_MENU_BODY_PADDING)).mt(px(-pad)).mb(px(-pad)).refine_style(&style).child(rows);
+            if overflowing {
+                // The scrollbar gets its own column so it never covers labels or row presses.
+                body = body.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w(track)
+                        .h(px(list_height))
+                        .child(Scrollbar::new((key, "compare-menu-scrollbar"), &scroll, Axis::Vertical)),
                 );
             }
             body.into_any_element()

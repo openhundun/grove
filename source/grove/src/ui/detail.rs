@@ -1,5 +1,6 @@
 use super::*;
-use ely_core::layout::{Scrollbar, ScrollbarVisibility};
+use ely_core::layout::Scrollbar;
+use ely_core::layout::ScrollbarVisibility;
 use ely_editor::FindOptions;
 use ely_editor::FindWidget;
 use ely_editor::find_all;
@@ -516,8 +517,9 @@ impl Grove {
                 let inset = self.settings.editor_scrollbar_inset;
                 let viewer = DiffViewer::from_stretches("file-diff", file.data.path.to_string_lossy().into_owned(), stretches.clone())
                     .headless()
-                    .show_caret(self.settings.editor_show_caret)
+                    .show_caret(false)
                     .gutter_strip(true)
+                    .adaptive_gutter(true)
                     .track_scroll(&file.diff_scroll)
                     .scrollbar_style(rounded, inset, visibility)
                     .split_ratio(split_ratio)
@@ -602,6 +604,7 @@ fn open_stretches(stretches: &[Stretch], diff_open: &HashSet<usize>, full: bool)
 fn diff_change_rows(stretches: Rc<Vec<Stretch>>, open: Vec<usize>, folded_code: Vec<(DiffSide, usize)>, split: bool, full: bool) -> Vec<usize> {
     DiffViewer::from_stretches("file-diff-changes", "file", stretches)
         .headless()
+        .show_caret(false)
         .layout(if split { DiffLayout::Split } else { DiffLayout::Unified })
         .open(open)
         .on_close(|_, _, _| {})
