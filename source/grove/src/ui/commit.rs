@@ -533,12 +533,12 @@ fn compare_menu(
         id,
         move |toggle| trigger(toggle),
         move |close, window, cx| {
-            // ely's popover surface pads its body by p_3 and draws a 1px border. Keep the side
-            // padding for the row inset, but cancel the vertical padding: a menu is rows, not a
-            // card, so only the small body padding and the border separate rows from its edges.
+            // ely's popover surface pads its body by p_3 and draws a 1px border. Cancel that
+            // padding on every side so the menu spans the panel and its scrollbar meets the
+            // right border; rows and the small body padding provide the visual inset.
             let rem = window.rem_size();
             let pad = f32::from(rems(0.75).to_pixels(rem));
-            let body_width = (box_width - pad * 2. - 2.).max(80.);
+            let body_width = (box_width - 2.).max(80.);
             let row_count = row_list.len();
             let content_height = row_count as f32 * COMPARE_MENU_ROW_HEIGHT;
             let max_height = f32::from(cx.theme().list_max_height().to_pixels(rem));
@@ -579,7 +579,15 @@ fn compare_menu(
                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label)),
                 );
             }
-            let mut body = h_flex().w(px(body_width)).py(px(COMPARE_MENU_BODY_PADDING)).mt(px(-pad)).mb(px(-pad)).refine_style(&style).child(rows);
+            let mut body = h_flex()
+                .w(px(body_width))
+                .py(px(COMPARE_MENU_BODY_PADDING))
+                .mt(px(-pad))
+                .mb(px(-pad))
+                .ml(px(-pad))
+                .mr(px(-pad))
+                .refine_style(&style)
+                .child(rows);
             if overflowing {
                 // The scrollbar gets its own column so it never covers labels or row presses.
                 body = body.child(
