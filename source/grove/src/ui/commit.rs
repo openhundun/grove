@@ -259,7 +259,7 @@ impl Grove {
     /// The comparison bar: the read-only source branch, an arrow, then the target repository and
     /// branch boxes. Box widths follow the panel, never the chosen values, so targets never move.
     fn compare_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let style = self.settings.secondary_ui_style();
+        let style = self.settings.secondary_ui_style().font_family(self.settings.editor.font_family.clone());
         let box_width = self.compare_box_width(window);
         let source_branch = self.source_branch_label();
         let repo_label = self.group_label(&self.target_remote());
