@@ -133,7 +133,7 @@ impl Grove {
                                     .border_color(rgba(0x00000000))
                                     // Guides sit between the row background and its icons.
                                     .child(if tree {
-                                        tree_guide(Vec::new(), (!collapsed && !visible_worktree_list.is_empty()).then_some(2. + 8. + 6.), 2. + 8.)
+                                        tree_guide(Vec::new(), (!collapsed && !visible_worktree_list.is_empty()).then_some(2. + 8. + 6.), 2. + 8., row_height)
                                     } else {
                                         div().into_any_element()
                                     })
@@ -241,7 +241,7 @@ impl Grove {
                                         .border_l_2()
                                         .border_color(rgb(if selected { ACCENT } else { BG }))
                                         // Guides sit between the row background and its icons.
-                                        .child(if tree { tree_guide(guide_list, None, 2. + 8.) } else { div().into_any_element() })
+                                        .child(if tree { tree_guide(guide_list, None, 2. + 8., row_height) } else { div().into_any_element() })
                                         .child(
                                             h_flex()
                                                 .w_full()

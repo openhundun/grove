@@ -330,7 +330,7 @@ impl Grove {
                 .flatten()
                 .map(|_| icon_centre(node.depth));
             let guide = if tree {
-                tree_guide(guide_list, stub_x, 2. + 8. + node.depth as f32 * indent_size)
+                tree_guide(guide_list, stub_x, 2. + 8. + node.depth as f32 * indent_size, row_height)
             } else {
                 div().into_any_element()
             };

@@ -78,7 +78,7 @@ const ACCENT: u32 = 0x0071e3;
 const SELECT: u32 = 0xeaf2fd;
 /// Every full-height chrome strip: the window title bar, the mode rail column, panel headers, and the status bar.
 const CHROME: f32 = 28.;
-/// Dashed tree guides sit one hairline above the panel surface.
+/// Solid tree guides sit one hairline above the panel surface.
 const TREE_GUIDE: u32 = 0xd2d2d7;
 
 actions!(grove, [ChangesMode, FilesMode, TerminalMode, HistoryMode, ToggleDock, NewTerminal, FindInFile]);
@@ -1413,20 +1413,25 @@ impl Grove {
 /// A guide runs the full row while its subtree continues and stops at the row's middle when it
 /// ends; `stub_x` draws an expanded directory's own line down to the first child row. Guides are
 /// children of the row so they paint above its background and below its icons.
-fn tree_guide(guide_list: Vec<(f32, bool)>, stub_x: Option<f32>, content_left: f32) -> AnyElement {
+fn tree_guide(guide_list: Vec<(f32, bool)>, stub_x: Option<f32>, content_left: f32, row_height: f32) -> AnyElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let height = bounds.size.height;
+            let gap = px(row_height) - height;
+            let pad = if gap > px(0.) { gap / 2. } else { px(0.) };
+            let top = bounds.origin.y - pad;
+            let middle = bounds.origin.y + height / 2.;
+            let bottom = bounds.origin.y + height + pad;
             let mut path = PathBuilder::stroke(px(1.));
             for (x, full) in &guide_list {
-                let end = if *full { height } else { height / 2. };
-                path.move_to(point(bounds.origin.x + px(*x), bounds.origin.y));
-                path.line_to(point(bounds.origin.x + px(*x), bounds.origin.y + end));
+                let end = if *full { bottom } else { middle };
+                path.move_to(point(bounds.origin.x + px(*x), top));
+                path.line_to(point(bounds.origin.x + px(*x), end));
             }
             if let Some(x) = stub_x {
-                path.move_to(point(bounds.origin.x + px(x), bounds.origin.y + height / 2.));
-                path.line_to(point(bounds.origin.x + px(x), bounds.origin.y + height));
+                path.move_to(point(bounds.origin.x + px(x), middle));
+                path.line_to(point(bounds.origin.x + px(x), bottom));
             }
             if let Ok(path) = path.build() {
                 window.paint_path(path, rgb(TREE_GUIDE));
