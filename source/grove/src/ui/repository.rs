@@ -179,11 +179,10 @@ impl Grove {
                         continue;
                     }
                 }
-                for (position, (worktree_index, worktree)) in visible_worktree_list.iter().enumerate() {
-                    let (worktree_index, worktree) = (*worktree_index, *worktree);
+                for (worktree_index, worktree) in visible_worktree_list {
                     let label = worktree.label();
                     let selected = self.state().repo == repo_index && self.state().worktree == worktree_index;
-                    let guide_list = vec![(2. + 8. + 6., position + 1 < visible_worktree_list.len())];
+                    let guide_list = vec![2. + 8. + 6.];
                     let (ahead, behind) = worktree_track(worktree);
                     let branch = label.clone();
                     let worktree_file_name = worktree.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| label.clone());

@@ -319,12 +319,10 @@ impl Grove {
         let row_entry_list: Vec<(usize, &FileTreeNode)> = file_tree.rows(panel).collect();
         for (position, (node_index, node)) in row_entry_list.iter().enumerate() {
             let (node_index, node) = (*node_index, *node);
-            // Guides sit at each ancestor's icon centre; a level stops at this row's middle when
-            // the subtree below it ends.
             let next_depth = row_entry_list.get(position + 1).map(|(_, next)| next.depth);
             // Row-local icon grid: 2px selection border + 8px inset + icon centre.
             let icon_centre = |level: usize| 2. + 8. + level as f32 * indent_size + 6.;
-            let guide_list: Vec<(f32, bool)> = (0..node.depth).map(|level| (icon_centre(level), next_depth.is_some_and(|next| next > level))).collect();
+            let guide_list: Vec<f32> = (0..node.depth).map(icon_centre).collect();
             let stub_x = matches!(node.kind, FileTreeNodeKind::Directory { .. })
                 .then(|| next_depth.filter(|next| *next > node.depth))
                 .flatten()

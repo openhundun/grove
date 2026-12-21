@@ -1410,10 +1410,10 @@ impl Grove {
 }
 /// Solid indent guides: one per ancestor level at that level's icon centre.
 ///
-/// A guide runs the full row while its subtree continues and stops at the row's middle when it
-/// ends; `stub_x` draws an expanded directory's own line down to the first child row. Guides are
-/// children of the row so they paint above its background and below its icons.
-fn tree_guide(guide_list: Vec<(f32, bool)>, stub_x: Option<f32>, content_left: f32, row_height: f32) -> AnyElement {
+/// Every guide spans the full row; `stub_x` draws an expanded directory's own line from its icon
+/// centre down to the first child row. Guides are children of the row so they paint above its
+/// background and below its icons.
+fn tree_guide(guide_list: Vec<f32>, stub_x: Option<f32>, content_left: f32, row_height: f32) -> AnyElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -1424,10 +1424,9 @@ fn tree_guide(guide_list: Vec<(f32, bool)>, stub_x: Option<f32>, content_left: f
             let middle = bounds.origin.y + height / 2.;
             let bottom = bounds.origin.y + height + pad;
             let mut path = PathBuilder::stroke(px(1.));
-            for (x, full) in &guide_list {
-                let end = if *full { bottom } else { middle };
+            for x in &guide_list {
                 path.move_to(point(bounds.origin.x + px(*x), top));
-                path.line_to(point(bounds.origin.x + px(*x), end));
+                path.line_to(point(bounds.origin.x + px(*x), bottom));
             }
             if let Some(x) = stub_x {
                 path.move_to(point(bounds.origin.x + px(x), middle));
