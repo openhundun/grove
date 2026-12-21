@@ -176,6 +176,10 @@ struct WorkspaceView {
     watch_dirty: bool,
     /// A skipped batch could add or remove a repository or worktree, so activation must rediscover.
     repository_dirty: bool,
+    /// True while the explicit `git fetch --all` action is running.
+    fetching: bool,
+    fetch_error: Option<String>,
+    _fetch_task: Option<Task<()>>,
 }
 impl WorkspaceView {
     fn new(root: PathBuf, next_id: &mut usize, settings: &crate::settings::Settings) -> Self {
@@ -216,6 +220,9 @@ impl WorkspaceView {
             watching: false,
             watch_dirty: false,
             repository_dirty: false,
+            fetching: false,
+            fetch_error: None,
+            _fetch_task: None,
         }
     }
     fn worktree(&self) -> Option<&WorktreeSnapshot> {
@@ -603,8 +610,39 @@ impl Grove {
         cx.notify();
     }
     fn refresh(&mut self, index: usize, cx: &mut Context<Self>) {
-        let root = self.workspace_list[index].root.clone();
+        let view = &mut self.workspace_list[index];
+        view.fetch_error = None;
+        let root = view.root.clone();
         self.request(index, ReadRequest::Discover { root }, cx);
+    }
+    fn fetch_repositories(&mut self, workspace: usize, cx: &mut Context<Self>) {
+        let Some(workspace_id) = self.workspace_list.get(workspace).map(|view| view.id) else {
+            return;
+        };
+        let view = &mut self.workspace_list[workspace];
+        if view.fetching {
+            return;
+        }
+        let root = view.root.clone();
+        view.fetching = true;
+        view.fetch_error = None;
+        view._fetch_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { grove_runtime::fetch_all(&root) }).await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(index) = workspace_index(&this.workspace_list, workspace_id) else {
+                    return;
+                };
+                this.workspace_list[index].fetching = false;
+                match result {
+                    Ok(()) => this.refresh(index, cx),
+                    Err(error) => {
+                        this.workspace_list[index].fetch_error = Some(error);
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
     }
     fn refresh_panel(&mut self, target: RefreshTarget, _: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
@@ -1434,24 +1472,18 @@ pub(super) fn navigation_branch_group(branch: Option<String>) -> Vec<MenuItem> {
 
 /// The interaction group: reveal a path in Finder or an installed editor.
 pub(super) fn navigation_reveal_group(path: &Path) -> Vec<MenuItem> {
-    vec![
-        MenuItem::new("Reveal in Finder").on_click({
+    let mut item_list = vec![MenuItem::new("Reveal in Finder").on_click({
+        let path = path.to_path_buf();
+        move |_, _| reveal_path(&path)
+    })];
+    for editor in EXTERNAL_EDITOR_LIST {
+        let available = external_editor_available(editor);
+        item_list.push(MenuItem::new(editor.label()).disabled(!available).on_click({
             let path = path.to_path_buf();
-            move |_, _| reveal_path(&path)
-        }),
-        MenuItem::new("Reveal in IDEA").on_click({
-            let path = path.to_path_buf();
-            move |_, _| reveal_in_editor(ExternalEditor::Idea, &path)
-        }),
-        MenuItem::new("Reveal in VSCode").on_click({
-            let path = path.to_path_buf();
-            move |_, _| reveal_in_editor(ExternalEditor::VSCode, &path)
-        }),
-        MenuItem::new("Reveal in Zed").on_click({
-            let path = path.to_path_buf();
-            move |_, _| reveal_in_editor(ExternalEditor::Zed, &path)
-        }),
-    ]
+            move |_, _| reveal_in_editor(editor, &path)
+        }));
+    }
+    item_list
 }
 
 /// Joins non-empty navigation menu groups with the standard hairline separator.
@@ -1519,16 +1551,73 @@ enum ExternalEditor {
     Zed,
 }
 
-/// Opens a path through the editor CLI, falling back to its macOS application bundle.
-fn reveal_in_editor(editor: ExternalEditor, path: &Path) {
-    let (program, app) = match editor {
-        ExternalEditor::Idea => ("idea", "IntelliJ IDEA"),
-        ExternalEditor::VSCode => ("code", "Visual Studio Code"),
-        ExternalEditor::Zed => ("zed", "Zed"),
-    };
-    if std::process::Command::new(program).arg(path).spawn().is_err() {
-        let _ = std::process::Command::new("/usr/bin/open").arg("-a").arg(app).arg(path).spawn();
+const EXTERNAL_EDITOR_LIST: [ExternalEditor; 3] = [ExternalEditor::Idea, ExternalEditor::VSCode, ExternalEditor::Zed];
+
+impl ExternalEditor {
+    fn index(self) -> usize {
+        match self {
+            Self::Idea => 0,
+            Self::VSCode => 1,
+            Self::Zed => 2,
+        }
     }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Idea => "Reveal in IDEA",
+            Self::VSCode => "Reveal in VSCode",
+            Self::Zed => "Reveal in Zed",
+        }
+    }
+
+    fn probe_url(self) -> &'static str {
+        match self {
+            Self::Idea => "idea://open?file=/",
+            Self::VSCode => "vscode://file/",
+            Self::Zed => "zed://file/",
+        }
+    }
+
+    fn url(self, path: &Path) -> String {
+        let mut encoded = percent_encode_url_path(path);
+        match self {
+            Self::Idea => format!("idea://open?file={encoded}"),
+            Self::VSCode => {
+                if path.is_dir() && !encoded.ends_with('/') {
+                    encoded.push('/');
+                }
+                format!("vscode://file{encoded}")
+            }
+            Self::Zed => format!("zed://file{encoded}"),
+        }
+    }
+}
+
+fn external_editor_available(editor: ExternalEditor) -> bool {
+    static AVAILABLE: std::sync::OnceLock<[bool; 3]> = std::sync::OnceLock::new();
+    let available = AVAILABLE.get_or_init(|| EXTERNAL_EDITOR_LIST.map(|editor| grove_platform::url_has_application(editor.probe_url())));
+    available[editor.index()]
+}
+
+fn percent_encode_url_path(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::new();
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push('%');
+            encoded.push(HEX[(byte >> 4) as usize] as char);
+            encoded.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    encoded
+}
+
+/// Opens a path through the editor's registered URL protocol without invoking an editor CLI.
+fn reveal_in_editor(editor: ExternalEditor, path: &Path) {
+    let _ = grove_platform::open_url(&editor.url(path));
 }
 
 impl Render for Grove {

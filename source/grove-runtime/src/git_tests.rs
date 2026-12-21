@@ -583,6 +583,37 @@ fn discover_reads_the_upstream_and_its_distance() {
 }
 
 #[test]
+fn fetch_all_updates_ahead_and_behind_from_remote_tracking_refs() {
+    let fixture = GitFixture::new();
+    std::fs::create_dir_all(fixture.path.join(".git/info")).unwrap();
+    fixture.write(".git/info/exclude", "remote.git/\n");
+    fixture.write("a.txt", "a\n");
+    fixture.commit("root");
+    fixture.git(&["init", "--quiet", "--bare", "remote.git"]);
+    fixture.git(&["remote", "add", "origin", "./remote.git"]);
+    fixture.git(&["push", "--quiet", "-u", "origin", "main"]);
+    let peer = fixture.path.with_file_name(format!("{}-peer", fixture.path.file_name().unwrap().to_string_lossy()));
+    fixture.git(&["clone", "--quiet", "--branch", "main", "./remote.git", peer.to_str().unwrap()]);
+    fixture.git(&["-C", peer.to_str().unwrap(), "config", "user.name", "Peer"]);
+    fixture.git(&["-C", peer.to_str().unwrap(), "config", "user.email", "peer@example.invalid"]);
+    fixture.git(&["-C", peer.to_str().unwrap(), "config", "commit.gpgsign", "false"]);
+    std::fs::write(peer.join("peer.txt"), "peer\n").unwrap();
+    fixture.git(&["-C", peer.to_str().unwrap(), "add", "--all"]);
+    fixture.git(&["-C", peer.to_str().unwrap(), "commit", "--quiet", "--message", "peer"]);
+    fixture.git(&["-C", peer.to_str().unwrap(), "push", "--quiet", "origin", "main"]);
+    fixture.write("local.txt", "local\n");
+    fixture.commit("local");
+    let before = discover(&fixture.path).unwrap();
+    let worktree = &before.repository_list[0].worktree_list[0];
+    assert_eq!((worktree.ahead, worktree.behind), (Some(1), Some(0)));
+    crate::fetch_all(&fixture.path).unwrap();
+    let after = discover(&fixture.path).unwrap();
+    let worktree = &after.repository_list[0].worktree_list[0];
+    assert_eq!((worktree.ahead, worktree.behind), (Some(1), Some(1)));
+    let _ = std::fs::remove_dir_all(peer);
+}
+
+#[test]
 fn comparison_bases_open_on_the_pull_request_base_not_the_first_ref() {
     let fixture = GitFixture::new();
     std::fs::create_dir_all(fixture.path.join(".git/info")).unwrap();

@@ -3,6 +3,7 @@
 use super::*;
 use ely_core::menus::ContextMenu;
 use ely_core::menus::MenuItem;
+use gpui_kit::component::Disableable as _;
 use std::path::Path;
 
 /// Upstream distance colors: additions ahead read as progress, commits behind as a pull.
@@ -48,6 +49,7 @@ impl Grove {
         let workspace = self.active;
         let panel = &self.state().repository_panel;
         let tree = panel.tree;
+        let fetching = self.view().fetching;
         let typography = &self.settings.repositories;
         let row_height = typography.row_height().max(18.);
         let workspace_root = self.view().root.clone();
@@ -84,9 +86,26 @@ impl Grove {
                         this.set_panel_layout(workspace, FontTarget::Repositories, !tree, cx);
                     })),
                 )
+                .child(
+                    Button::new("fetch-repositories")
+                        .label(if fetching { "Fetching…" } else { "Fetch All" })
+                        .ghost()
+                        .xsmall()
+                        .h(px(CHROME))
+                        .px(px(6.))
+                        .rounded_none()
+                        .flex_shrink_0()
+                        .disabled(fetching)
+                        .accessibility_label(if fetching { "Fetching all repositories" } else { "Fetch all repositories" })
+                        .refine_style(&self.settings.ui.style())
+                        .on_click(cx.listener(move |this, _, _, cx| this.fetch_repositories(workspace, cx))),
+                )
                 .child(self.refresh_button("refresh-repositories", "Refresh Repositories", RefreshTarget::Repositories, cx)),
         );
         let mut row_list = Vec::new();
+        if let Some(error) = self.view().fetch_error.clone() {
+            row_list.push(self.notice(format!("Fetch All failed: {error}")));
+        }
         if let Some(snapshot) = &self.view().snapshot {
             for (repo_index, repo) in snapshot.repository_list.iter().enumerate() {
                 let repo_matches = panel.matches_query(&repo.name) || panel.matches_query(repo.path.to_string_lossy().as_ref());

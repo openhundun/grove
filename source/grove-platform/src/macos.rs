@@ -51,13 +51,7 @@ pub fn resident_memory_bytes() -> Option<u64> {
     if result == KERN_SUCCESS && count == INFO_COUNT { Some(info.resident_size) } else { None }
 }
 
-pub fn read_only_git_command(path: &Path) -> Command {
-    let mut command = Command::new("/usr/bin/sandbox-exec");
-    command.args([
-        "-p",
-        "(version 1)(allow default)(deny file-write*)(allow file-write* (literal \"/dev/null\"))(deny network*)",
-        "/usr/bin/git",
-    ]);
+fn clear_git_environment(command: &mut Command) {
     for key in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -71,6 +65,16 @@ pub fn read_only_git_command(path: &Path) -> Command {
     ] {
         command.env_remove(key);
     }
+}
+
+pub fn read_only_git_command(path: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command.args([
+        "-p",
+        "(version 1)(allow default)(deny file-write*)(allow file-write* (literal \"/dev/null\"))(deny network*)",
+        "/usr/bin/git",
+    ]);
+    clear_git_environment(&mut command);
     command
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -102,6 +106,32 @@ pub fn path_from_git_bytes(bytes: &[u8]) -> PathBuf {
 
 pub fn git_path_bytes(path: &Path) -> &[u8] {
     path.as_os_str().as_bytes()
+}
+
+/// Explicit user-triggered fetch command; ref updates and network access are allowed, unlike read-only git.
+pub fn fetch_git_command(path: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/git");
+    clear_git_environment(&mut command);
+    command.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").arg("-C").arg(path);
+    command
+}
+
+/// Whether Launch Services has an installed application registered for this URL scheme.
+pub fn url_has_application(url: &str) -> bool {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::NSString;
+    use objc2_foundation::NSURL;
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else { return false };
+    NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url).is_some()
+}
+
+/// Opens a URL through Launch Services without invoking an editor CLI.
+pub fn open_url(url: &str) -> bool {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::NSString;
+    use objc2_foundation::NSURL;
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else { return false };
+    NSWorkspace::sharedWorkspace().openURL(&url)
 }
 
 pub fn shell_launch(cwd: &Path) -> ShellLaunch {

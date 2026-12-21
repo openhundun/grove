@@ -149,17 +149,6 @@ impl FileTree {
         }
     }
 
-    /// Folds or unfolds a directory node and its descendants.
-    pub(super) fn set_subtree_collapsed(&self, node_index: usize, panel: &mut ListPanelState, collapsed: bool) {
-        let Some(node) = self.node_list.get(node_index) else { return };
-        let FileTreeNodeKind::Directory { subtree_end } = node.kind else { return };
-        for nested in &self.node_list[node_index..subtree_end] {
-            if matches!(nested.kind, FileTreeNodeKind::Directory { .. }) {
-                panel.set_collapsed(&self.scope, &nested.path, collapsed);
-            }
-        }
-    }
-
     fn rows<'a>(&'a self, panel: &'a ListPanelState) -> FileTreeRows<'a> {
         FileTreeRows { tree: self, panel, next: 0, match_index: None }
     }
@@ -377,20 +366,6 @@ impl Grove {
                             }),
                         ],
                         navigation_reveal_group(&absolute_path),
-                        vec![
-                            MenuItem::new("Expand Subtree").on_click({
-                                let owner = cx.weak_entity();
-                                move |_, cx| {
-                                    let _ = owner.update(cx, |this, cx| this.set_file_subtree_collapsed(workspace, is_files, node_index, false, cx));
-                                }
-                            }),
-                            MenuItem::new("Collapse Subtree").on_click({
-                                let owner = cx.weak_entity();
-                                move |_, cx| {
-                                    let _ = owner.update(cx, |this, cx| this.set_file_subtree_collapsed(workspace, is_files, node_index, true, cx));
-                                }
-                            }),
-                        ],
                     ]);
                     row_list.push(
                         ContextMenu::new(("dir-menu", node_index), dir_menu)
@@ -591,35 +566,6 @@ impl Grove {
         let scope = file_tree.scope.clone();
         node.set_collapsed(&scope, &mut view.state.files_panel, collapsed);
         node.set_collapsed(&scope, &mut view.state.changes_panel, collapsed);
-        cx.notify();
-    }
-
-    fn set_file_subtree_collapsed(&mut self, workspace: usize, is_files: bool, node_index: usize, collapsed: bool, cx: &mut Context<Self>) {
-        let view = &mut self.workspace_list[workspace];
-        let (file_tree, _) = if is_files {
-            (&view.files_tree, &view.state.files_panel)
-        } else {
-            (&view.changes_tree, &view.state.changes_panel)
-        };
-        let Some(node) = file_tree.node_list.get(node_index) else { return };
-        let FileTreeNodeKind::Directory { subtree_end } = node.kind else { return };
-        let path_list: Vec<PathBuf> = file_tree.node_list[node_index..subtree_end]
-            .iter()
-            .filter(|nested| matches!(nested.kind, FileTreeNodeKind::Directory { .. }))
-            .map(|nested| nested.path.clone())
-            .collect();
-        let scope = file_tree.scope.clone();
-        if is_files {
-            file_tree.set_subtree_collapsed(node_index, &mut view.state.files_panel, collapsed);
-            for path in path_list {
-                view.state.changes_panel.set_collapsed(&scope, &path, collapsed);
-            }
-        } else {
-            file_tree.set_subtree_collapsed(node_index, &mut view.state.changes_panel, collapsed);
-            for path in path_list {
-                view.state.files_panel.set_collapsed(&scope, &path, collapsed);
-            }
-        }
         cx.notify();
     }
 }
