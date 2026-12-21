@@ -8,7 +8,6 @@ use crate::settings::FontTarget;
 use crate::settings::PanelSettings;
 use crate::settings::Settings;
 use crate::settings::Typography;
-use crate::settings::config_path;
 use ely_core::feedback::Alert;
 use ely_core::forms::Choice;
 use ely_core::forms::Combobox;
@@ -16,8 +15,6 @@ use ely_core::forms::NumberInput;
 use ely_core::forms::TextInput;
 use ely_core::primitives::IconName;
 use ely_core::primitives::Severity;
-use ely_core::theme::ActiveTheme as _;
-use ely_core::theme::TextSize;
 use ely_settings::SettingEntry;
 use ely_settings::SettingsLayout;
 use ely_settings::SettingsRow;
@@ -122,7 +119,6 @@ pub(super) struct SettingsPanel {
     family_choice_list: Vec<Choice>,
     search: Entity<TextInput>,
     error: Option<String>,
-    config_path: SharedString,
 }
 
 impl EventEmitter<SettingsChange> for SettingsPanel {}
@@ -140,11 +136,6 @@ impl SettingsPanel {
         let family_choice_list = family_list.into_iter().map(|family| Choice::new(family.clone(), family)).collect();
         let family_input_list = SECTION_LIST.map(|_| cx.new(|cx| TextInput::new(window, cx)));
         let search = cx.new(|cx| TextInput::new(window, cx).placeholder("Search settings"));
-        let config_path = match config_path() {
-            Ok(path) => format!("Configuration: {}", path.display()),
-            Err(error) => format!("Configuration path unavailable: {error}"),
-        }
-        .into();
         Self {
             settings: settings.clone(),
             selected: "editor".into(),
@@ -152,7 +143,6 @@ impl SettingsPanel {
             family_choice_list,
             search,
             error,
-            config_path,
         }
     }
 
@@ -403,8 +393,6 @@ impl Render for SettingsPanel {
             let section = key.split(':').next().unwrap_or_default();
             entity.update(cx, |this, cx| this.set_selected(section, cx));
         });
-        let muted = cx.theme().colors.fg_muted;
-        let text_size = cx.theme().text_size(TextSize::Xs);
         v_flex()
             .w_full()
             .flex()
@@ -417,7 +405,6 @@ impl Render for SettingsPanel {
             )
             .child(div().w(px(360.)).child(search))
             .child(div().w_full().max_w(px(880.)).child(layout))
-            .child(div().text_size(text_size).text_color(muted).child(self.config_path.clone()))
     }
 }
 
