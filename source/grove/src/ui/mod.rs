@@ -615,7 +615,7 @@ impl Grove {
         let root = view.root.clone();
         self.request(index, ReadRequest::Discover { root }, cx);
     }
-    fn fetch_repositories(&mut self, workspace: usize, cx: &mut Context<Self>) {
+    fn fetch_repository(&mut self, workspace: usize, path: PathBuf, cx: &mut Context<Self>) {
         let Some(workspace_id) = self.workspace_list.get(workspace).map(|view| view.id) else {
             return;
         };
@@ -623,11 +623,10 @@ impl Grove {
         if view.fetching {
             return;
         }
-        let root = view.root.clone();
         view.fetching = true;
         view.fetch_error = None;
         view._fetch_task = Some(cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { grove_runtime::fetch_all(&root) }).await;
+            let result = cx.background_spawn(async move { grove_runtime::fetch_all(&path) }).await;
             let _ = this.update(cx, |this, cx| {
                 let Some(index) = workspace_index(&this.workspace_list, workspace_id) else {
                     return;

@@ -3,7 +3,6 @@
 use super::*;
 use ely_core::menus::ContextMenu;
 use ely_core::menus::MenuItem;
-use gpui_kit::component::Disableable as _;
 use std::path::Path;
 
 /// Upstream distance colors: additions ahead read as progress, commits behind as a pull.
@@ -86,20 +85,6 @@ impl Grove {
                         this.set_panel_layout(workspace, FontTarget::Repositories, !tree, cx);
                     })),
                 )
-                .child(
-                    Button::new("fetch-repositories")
-                        .label(if fetching { "Fetching…" } else { "Fetch All" })
-                        .ghost()
-                        .xsmall()
-                        .h(px(CHROME))
-                        .px(px(6.))
-                        .rounded_none()
-                        .flex_shrink_0()
-                        .disabled(fetching)
-                        .accessibility_label(if fetching { "Fetching all repositories" } else { "Fetch all repositories" })
-                        .refine_style(&self.settings.ui.style())
-                        .on_click(cx.listener(move |this, _, _, cx| this.fetch_repositories(workspace, cx))),
-                )
                 .child(self.refresh_button("refresh-repositories", "Refresh Repositories", RefreshTarget::Repositories, cx)),
         );
         let mut row_list = Vec::new();
@@ -127,106 +112,66 @@ impl Grove {
                 let unknown_count = repo.worktree_list.iter().filter(|worktree| worktree_unpushed_unknown(worktree)).count();
                 if tree {
                     let collapsed = panel.is_collapsed(Path::new(""), &repo.common_dir);
-                    let expand_menu = owner.clone();
-                    let collapse_menu = owner.clone();
-                    let repo_file_name = repo.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| repo.name.clone());
-                    let mut repo_group = Vec::new();
-                    if !repo.worktree_list.is_empty() {
-                        repo_group.push(MenuItem::new("Open in Files").on_click({
-                            let owner = cx.weak_entity();
-                            move |_, cx| {
-                                let _ = owner.update(cx, |this, cx| this.open_worktree_files(repo_index, 0, cx));
-                            }
-                        }));
-                        repo_group.push(MenuItem::new("Open in Changes").on_click({
-                            let owner = cx.weak_entity();
-                            move |_, cx| {
-                                let _ = owner.update(cx, |this, cx| this.open_worktree_changes(repo_index, 0, cx));
-                            }
-                        }));
-                    }
-                    repo_group.push(MenuItem::new("Open in Terminal").on_click({
-                        let owner = cx.weak_entity();
-                        let path = repo.path.clone();
-                        move |window, cx| {
-                            let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
-                        }
-                    }));
-                    let repo_menu = grouped_menu([
-                        navigation_copy_items(&repo.path, &workspace_root, &repo.path, Some(repo_file_name)),
-                        repo_group,
-                        navigation_reveal_group(&repo.path),
-                        vec![
-                            MenuItem::new("Expand Every Repository").on_click(move |_, cx| {
-                                let _ = expand_menu.update(cx, |this, cx| this.set_all_repositories_collapsed(workspace, false, cx));
-                            }),
-                            MenuItem::new("Collapse Every Repository").on_click(move |_, cx| {
-                                let _ = collapse_menu.update(cx, |this, cx| this.set_all_repositories_collapsed(workspace, true, cx));
-                            }),
-                        ],
-                    ]);
                     row_list.push(
-                        ContextMenu::new(("repo-menu", repo_index), repo_menu)
+                        div()
                             .w_full()
                             .flex_shrink_0()
                             .child(
-                                div().w_full().flex_shrink_0().child(
-                                    ListItem::new(("repo", repo_index))
-                                        .accessibility_label(format!("{} · {} · {ahead_sum} unpushed commits", repo.path.display(), repo.common_dir.display()))
-                                        .role(Role::TreeItem)
-                                        .aria_level(1)
-                                        .aria_expanded(!collapsed)
-                                        .tab_index(0)
-                                        .h(px(row_height))
-                                        .flex_shrink_0()
-                                        .px(px(8.))
-                                        .py_0()
-                                        .rounded_none()
-                                        .overflow_hidden()
-                                        .border_l_2()
-                                        .border_color(rgba(0x00000000))
-                                        // Guides sit between the row background and its icons.
-                                        .child(if tree {
-                                            tree_guide(Vec::new(), (!collapsed && !visible_worktree_list.is_empty()).then_some(2. + 8. + 6.), 2. + 8.)
-                                        } else {
-                                            div().into_any_element()
-                                        })
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .gap(px(4.))
-                                                .items_center()
-                                                .refine_style(&typography.style())
-                                                .child(div().flex_shrink_0().child(icon::folder(!collapsed, 12.)))
-                                                .child(div().flex_shrink_0().whitespace_nowrap().child(repo.name.clone()))
-                                                .when(ahead_sum > 0, |this| this.child(state_badge(AHEAD_COLOR, format!("↑{ahead_sum}"))))
-                                                .when(unknown_count > 0, |this| this.child(state_badge(META, "↑?")))
-                                                .when(repo.workspace_root, |this| {
-                                                    this.child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .whitespace_nowrap()
-                                                            .px(px(4.))
-                                                            .border_1()
-                                                            .border_color(rgb(BORDER))
-                                                            .text_color(rgb(META))
-                                                            .child("Workspace"),
-                                                    )
-                                                }),
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| this.fold_repository(workspace, repo_index, None, cx)))
-                                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                            let collapsed = match event.keystroke.key.as_str() {
-                                                "enter" | "space" => None,
-                                                "left" => Some(true),
-                                                "right" => Some(false),
-                                                _ => return,
-                                            };
-                                            this.fold_repository(workspace, repo_index, collapsed, cx);
-                                            cx.stop_propagation();
-                                        })),
-                                ),
+                                ListItem::new(("repo", repo_index))
+                                    .accessibility_label(format!("{} · {} · {ahead_sum} unpushed commits", repo.path.display(), repo.common_dir.display()))
+                                    .role(Role::TreeItem)
+                                    .aria_level(1)
+                                    .aria_expanded(!collapsed)
+                                    .tab_index(0)
+                                    .h(px(row_height))
+                                    .flex_shrink_0()
+                                    .px(px(8.))
+                                    .py_0()
+                                    .rounded_none()
+                                    .overflow_hidden()
+                                    .border_l_2()
+                                    .border_color(rgba(0x00000000))
+                                    // Guides sit between the row background and its icons.
+                                    .child(if tree {
+                                        tree_guide(Vec::new(), (!collapsed && !visible_worktree_list.is_empty()).then_some(2. + 8. + 6.), 2. + 8.)
+                                    } else {
+                                        div().into_any_element()
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .gap(px(4.))
+                                            .items_center()
+                                            .refine_style(&typography.style())
+                                            .child(div().flex_shrink_0().child(icon::folder(!collapsed, 12.)))
+                                            .child(div().flex_shrink_0().whitespace_nowrap().child(repo.name.clone()))
+                                            .when(ahead_sum > 0, |this| this.child(state_badge(AHEAD_COLOR, format!("↑{ahead_sum}"))))
+                                            .when(unknown_count > 0, |this| this.child(state_badge(META, "↑?")))
+                                            .when(repo.workspace_root, |this| {
+                                                this.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .whitespace_nowrap()
+                                                        .px(px(4.))
+                                                        .border_1()
+                                                        .border_color(rgb(BORDER))
+                                                        .text_color(rgb(META))
+                                                        .child("Workspace"),
+                                                )
+                                            }),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| this.fold_repository(workspace, repo_index, None, cx)))
+                                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                        let collapsed = match event.keystroke.key.as_str() {
+                                            "enter" | "space" => None,
+                                            "left" => Some(true),
+                                            "right" => Some(false),
+                                            _ => return,
+                                        };
+                                        this.fold_repository(workspace, repo_index, collapsed, cx);
+                                        cx.stop_propagation();
+                                    })),
                             )
                             .into_any_element(),
                     );
@@ -244,9 +189,16 @@ impl Grove {
                     let worktree_file_name = worktree.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| label.clone());
                     let files_menu = owner.clone();
                     let open_index = repo_index * 100000 + worktree_index;
+                    let mut git_menu = navigation_branch_group(Some(branch));
+                    let fetch_owner = owner.clone();
+                    let fetch_path = worktree.path.clone();
+                    git_menu.push(MenuItem::new("Fetch All").disabled(fetching).on_click(move |_, cx| {
+                        let path = fetch_path.clone();
+                        let _ = fetch_owner.update(cx, |this, cx| this.fetch_repository(workspace, path, cx));
+                    }));
                     let menu = grouped_menu([
                         navigation_copy_items(&worktree.path, &workspace_root, &worktree.path, Some(worktree_file_name)),
-                        navigation_branch_group(Some(branch)),
+                        git_menu,
                         vec![
                             MenuItem::new("Open in Files").on_click(move |_, cx| {
                                 let _ = files_menu.update(cx, |this, cx| this.open_worktree_files(repo_index, worktree_index, cx));
