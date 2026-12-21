@@ -13,6 +13,7 @@ use gpui_kit::component::Theme;
 use gpui_kit::component::ThemeMode;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
+use ui::CHROME;
 use ui::ChangesMode;
 use ui::FilesMode;
 use ui::FindInFile;
@@ -23,6 +24,8 @@ use ui::TerminalMode;
 use ui::ToggleDock;
 
 actions!(grove, [Quit]);
+
+const MACOS_TRAFFIC_LIGHT_BUTTON_HEIGHT: f32 = 16.;
 
 fn main() {
     let root_list = match workspace_root_list() {
@@ -71,6 +74,7 @@ fn main() {
         options.window_min_size = Some(size(px(960.), px(620.)));
         if let Some(titlebar) = options.titlebar.as_mut() {
             titlebar.title = Some("Grove".into());
+            titlebar.traffic_light_position = Some(point(px(9.0), px((CHROME - MACOS_TRAFFIC_LIGHT_BUTTON_HEIGHT) / 2.0)));
         }
         gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Grove::new(root_list, window, cx))).detach_and_log_err(cx);
         cx.activate(true);

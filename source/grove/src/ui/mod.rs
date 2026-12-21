@@ -77,7 +77,7 @@ const BORDER: u32 = 0xe8e8ed;
 const ACCENT: u32 = 0x0071e3;
 const SELECT: u32 = 0xeaf2fd;
 /// Every full-height chrome strip: the window title bar, the mode rail column, panel headers, and the status bar.
-const CHROME: f32 = 28.;
+pub(super) const CHROME: f32 = 28.;
 /// Solid tree guides sit one hairline above the panel surface.
 const TREE_GUIDE: u32 = 0xd2d2d7;
 
