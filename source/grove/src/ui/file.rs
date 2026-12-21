@@ -1,7 +1,6 @@
 use super::*;
 use crate::workspace_state::ListPanelState;
 use ely_core::menus::ContextMenu;
-use ely_core::menus::Menu;
 use ely_core::menus::MenuItem;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -240,6 +239,11 @@ impl Grove {
         } else {
             "Changes"
         };
+        let branch = self
+            .view()
+            .worktree()
+            .map(|worktree| worktree.label())
+            .or_else(|| self.view().worktree_data.as_ref().and_then(|data| data.branch.clone()));
         let head = self.chrome(title).child(div().flex_1()).child(
             h_flex()
                 .tab_group()
@@ -345,32 +349,49 @@ impl Grove {
                 FileTreeNodeKind::Directory { .. } => {
                     let collapsed = node.is_collapsed(&file_tree.scope, panel);
                     let absolute_path = file_tree.scope.join(&node.path);
-                    let expand_owner = cx.weak_entity();
-                    let collapse_owner = cx.weak_entity();
-                    let mut dir_menu = Menu::new();
-                    for item in copy_path_menu(&file_tree.scope, &self.view().root, &absolute_path) {
-                        dir_menu = dir_menu.item(item);
-                    }
-                    let dir_menu = dir_menu
-                        .separator()
-                        .item(MenuItem::new("Expand Subtree").on_click(move |_, cx| {
-                            let _ = expand_owner.update(cx, |this, cx| this.set_file_subtree_collapsed(workspace, is_files, node_index, false, cx));
-                        }))
-                        .item(MenuItem::new("Collapse Subtree").on_click(move |_, cx| {
-                            let _ = collapse_owner.update(cx, |this, cx| this.set_file_subtree_collapsed(workspace, is_files, node_index, true, cx));
-                        }))
-                        .separator()
-                        .item(MenuItem::new("Open in Terminal").on_click({
-                            let owner = cx.weak_entity();
-                            let path = absolute_path.clone();
-                            move |window, cx| {
-                                let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
-                            }
-                        }))
-                        .item(MenuItem::new("Reveal in Finder").on_click({
-                            let path = absolute_path.clone();
-                            move |_, _| reveal_path(&path)
-                        }));
+                    let file_name = Some(absolute_path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| node.name.to_string()));
+                    let dir_menu = grouped_menu([
+                        navigation_copy_items(&file_tree.scope, &self.view().root, &absolute_path, file_name),
+                        navigation_branch_group(branch.clone()),
+                        vec![
+                            MenuItem::new("Open in Files").on_click({
+                                let owner = cx.weak_entity();
+                                let path = absolute_path.clone();
+                                move |_, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), true, cx));
+                                }
+                            }),
+                            MenuItem::new("Open in Changes").on_click({
+                                let owner = cx.weak_entity();
+                                let path = absolute_path.clone();
+                                move |_, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), false, cx));
+                                }
+                            }),
+                            MenuItem::new("Open in Terminal").on_click({
+                                let owner = cx.weak_entity();
+                                let path = absolute_path.clone();
+                                move |window, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
+                                }
+                            }),
+                        ],
+                        navigation_reveal_group(&absolute_path),
+                        vec![
+                            MenuItem::new("Expand Subtree").on_click({
+                                let owner = cx.weak_entity();
+                                move |_, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.set_file_subtree_collapsed(workspace, is_files, node_index, false, cx));
+                                }
+                            }),
+                            MenuItem::new("Collapse Subtree").on_click({
+                                let owner = cx.weak_entity();
+                                move |_, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.set_file_subtree_collapsed(workspace, is_files, node_index, true, cx));
+                                }
+                            }),
+                        ],
+                    ]);
                     row_list.push(
                         ContextMenu::new(("dir-menu", node_index), dir_menu)
                             .w_full()
@@ -448,37 +469,35 @@ impl Grove {
                         content = content.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(0x8a4b00)).child(change.status.to_string()));
                     }
                     let absolute_path = file_tree.scope.join(&node.path);
-                    let mut file_menu = Menu::new();
-                    for item in copy_path_menu(&file_tree.scope, &self.view().root, &absolute_path) {
-                        file_menu = file_menu.item(item);
-                    }
-                    let file_menu = file_menu
-                        .separator()
-                        .item(MenuItem::new("Open in Preview").on_click({
-                            let owner = cx.weak_entity();
-                            let path = absolute_path.clone();
-                            move |_, cx| {
-                                let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), true, cx));
-                            }
-                        }))
-                        .item(MenuItem::new("Open in Changes").on_click({
-                            let owner = cx.weak_entity();
-                            let path = absolute_path.clone();
-                            move |_, cx| {
-                                let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), false, cx));
-                            }
-                        }))
-                        .item(MenuItem::new("Open in Terminal").on_click({
-                            let owner = cx.weak_entity();
-                            let path = absolute_path.parent().map(Path::to_path_buf).unwrap_or_else(|| absolute_path.clone());
-                            move |window, cx| {
-                                let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
-                            }
-                        }))
-                        .item(MenuItem::new("Reveal in Finder").on_click({
-                            let path = absolute_path.clone();
-                            move |_, _| reveal_path(&path)
-                        }));
+                    let file_name = Some(absolute_path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| node.name.to_string()));
+                    let file_menu = grouped_menu([
+                        navigation_copy_items(&file_tree.scope, &self.view().root, &absolute_path, file_name),
+                        navigation_branch_group(branch.clone()),
+                        vec![
+                            MenuItem::new("Open in Files").on_click({
+                                let owner = cx.weak_entity();
+                                let path = absolute_path.clone();
+                                move |_, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), true, cx));
+                                }
+                            }),
+                            MenuItem::new("Open in Changes").on_click({
+                                let owner = cx.weak_entity();
+                                let path = absolute_path.clone();
+                                move |_, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), false, cx));
+                                }
+                            }),
+                            MenuItem::new("Open in Terminal").on_click({
+                                let owner = cx.weak_entity();
+                                let path = absolute_path.parent().map(Path::to_path_buf).unwrap_or_else(|| absolute_path.clone());
+                                move |window, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
+                                }
+                            }),
+                        ],
+                        navigation_reveal_group(&absolute_path),
+                    ]);
                     row_list.push(
                         ContextMenu::new(("file-menu", index), file_menu)
                             .w_full()

@@ -2,7 +2,6 @@
 
 use super::*;
 use ely_core::menus::ContextMenu;
-use ely_core::menus::Menu;
 use ely_core::menus::MenuItem;
 use std::path::Path;
 
@@ -111,30 +110,42 @@ impl Grove {
                     let collapsed = panel.is_collapsed(Path::new(""), &repo.common_dir);
                     let expand_menu = owner.clone();
                     let collapse_menu = owner.clone();
-                    let mut repo_menu = Menu::new();
-                    for item in copy_path_menu(&repo.path, &workspace_root, &repo.path) {
-                        repo_menu = repo_menu.item(item);
-                    }
-                    let repo_menu = repo_menu
-                        .separator()
-                        .item(MenuItem::new("Expand Every Repository").on_click(move |_, cx| {
-                            let _ = expand_menu.update(cx, |this, cx| this.set_all_repositories_collapsed(workspace, false, cx));
-                        }))
-                        .item(MenuItem::new("Collapse Every Repository").on_click(move |_, cx| {
-                            let _ = collapse_menu.update(cx, |this, cx| this.set_all_repositories_collapsed(workspace, true, cx));
-                        }))
-                        .separator()
-                        .item(MenuItem::new("Open in Terminal").on_click({
+                    let repo_file_name = repo.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| repo.name.clone());
+                    let mut repo_group = Vec::new();
+                    if !repo.worktree_list.is_empty() {
+                        repo_group.push(MenuItem::new("Open in Files").on_click({
                             let owner = cx.weak_entity();
-                            let path = repo.path.clone();
-                            move |window, cx| {
-                                let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
+                            move |_, cx| {
+                                let _ = owner.update(cx, |this, cx| this.open_worktree_files(repo_index, 0, cx));
                             }
-                        }))
-                        .item(MenuItem::new("Reveal in Finder").on_click({
-                            let path = repo.path.clone();
-                            move |_, _| reveal_path(&path)
                         }));
+                        repo_group.push(MenuItem::new("Open in Changes").on_click({
+                            let owner = cx.weak_entity();
+                            move |_, cx| {
+                                let _ = owner.update(cx, |this, cx| this.open_worktree_changes(repo_index, 0, cx));
+                            }
+                        }));
+                    }
+                    repo_group.push(MenuItem::new("Open in Terminal").on_click({
+                        let owner = cx.weak_entity();
+                        let path = repo.path.clone();
+                        move |window, cx| {
+                            let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
+                        }
+                    }));
+                    let repo_menu = grouped_menu([
+                        navigation_copy_items(&repo.path, &workspace_root, &repo.path, Some(repo_file_name)),
+                        repo_group,
+                        navigation_reveal_group(&repo.path),
+                        vec![
+                            MenuItem::new("Expand Every Repository").on_click(move |_, cx| {
+                                let _ = expand_menu.update(cx, |this, cx| this.set_all_repositories_collapsed(workspace, false, cx));
+                            }),
+                            MenuItem::new("Collapse Every Repository").on_click(move |_, cx| {
+                                let _ = collapse_menu.update(cx, |this, cx| this.set_all_repositories_collapsed(workspace, true, cx));
+                            }),
+                        ],
+                    ]);
                     row_list.push(
                         ContextMenu::new(("repo-menu", repo_index), repo_menu)
                             .w_full()
@@ -211,35 +222,32 @@ impl Grove {
                     let guide_list = vec![(2. + 8. + 6., position + 1 < visible_worktree_list.len())];
                     let (ahead, behind) = worktree_track(worktree);
                     let branch = label.clone();
+                    let worktree_file_name = worktree.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| label.clone());
                     let files_menu = owner.clone();
                     let open_index = repo_index * 100000 + worktree_index;
-                    let mut menu = Menu::new();
-                    for item in copy_path_menu(&worktree.path, &workspace_root, &worktree.path) {
-                        menu = menu.item(item);
-                    }
-                    let menu = menu
-                        .item(copy_path_item("Copy Branch Name", branch))
-                        .separator()
-                        .item(MenuItem::new("Open Files").on_click(move |_, cx| {
-                            let _ = files_menu.update(cx, |this, cx| this.open_worktree_files(repo_index, worktree_index, cx));
-                        }))
-                        .item(MenuItem::new("Open Changes").on_click({
-                            let owner = cx.weak_entity();
-                            move |_, cx| {
-                                let _ = owner.update(cx, |this, cx| this.open_worktree_changes(repo_index, worktree_index, cx));
-                            }
-                        }))
-                        .item(MenuItem::new("Open in Terminal").on_click({
-                            let owner = cx.weak_entity();
-                            let path = worktree.path.clone();
-                            move |window, cx| {
-                                let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
-                            }
-                        }))
-                        .item(MenuItem::new("Reveal in Finder").on_click({
-                            let path = worktree.path.clone();
-                            move |_, _| reveal_path(&path)
-                        }));
+                    let menu = grouped_menu([
+                        navigation_copy_items(&worktree.path, &workspace_root, &worktree.path, Some(worktree_file_name)),
+                        navigation_branch_group(Some(branch)),
+                        vec![
+                            MenuItem::new("Open in Files").on_click(move |_, cx| {
+                                let _ = files_menu.update(cx, |this, cx| this.open_worktree_files(repo_index, worktree_index, cx));
+                            }),
+                            MenuItem::new("Open in Changes").on_click({
+                                let owner = cx.weak_entity();
+                                move |_, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.open_worktree_changes(repo_index, worktree_index, cx));
+                                }
+                            }),
+                            MenuItem::new("Open in Terminal").on_click({
+                                let owner = cx.weak_entity();
+                                let path = worktree.path.clone();
+                                move |window, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
+                                }
+                            }),
+                        ],
+                        navigation_reveal_group(&worktree.path),
+                    ]);
                     row_list.push(
                         ContextMenu::new(("worktree-menu", open_index), menu)
                             .w_full()

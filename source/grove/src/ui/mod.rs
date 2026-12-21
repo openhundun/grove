@@ -14,6 +14,7 @@ use crate::workspace_state::Mode;
 use crate::workspace_state::WorkspaceState;
 use ely_core::forms::InputEvent;
 use ely_core::forms::TextInput;
+use ely_core::menus::Menu;
 use ely_core::menus::MenuItem;
 use ely_core::overlays::Dialog;
 use ely_core::primitives::FocusScope;
@@ -1410,9 +1411,12 @@ pub(super) fn copy_path_item(label: &'static str, text: String) -> MenuItem {
     })
 }
 
-/// The three path forms every navigation row copies: repository-relative, workspace-relative and absolute.
-pub(super) fn copy_path_menu(repository_root: &Path, workspace_root: &Path, absolute: &Path) -> Vec<MenuItem> {
-    let mut item_list = Vec::with_capacity(3);
+/// Navigation copy entries: the file name when known, then repository, workspace and absolute paths.
+pub(super) fn navigation_copy_items(repository_root: &Path, workspace_root: &Path, absolute: &Path, file_name: Option<String>) -> Vec<MenuItem> {
+    let mut item_list = Vec::with_capacity(4);
+    if let Some(file_name) = file_name {
+        item_list.push(copy_path_item("Copy File Name", file_name));
+    }
     if let Some(repository_relative) = crate::paths::repository_relative(repository_root, absolute) {
         item_list.push(copy_path_item("Copy Repository Path", repository_relative));
     }
@@ -1421,6 +1425,52 @@ pub(super) fn copy_path_menu(repository_root: &Path, workspace_root: &Path, abso
     }
     item_list.push(copy_path_item("Copy Absolute Path", absolute.to_string_lossy().into_owned()));
     item_list
+}
+
+/// The git group shared by navigation rows: the current branch name when one is known.
+pub(super) fn navigation_branch_group(branch: Option<String>) -> Vec<MenuItem> {
+    branch.into_iter().map(|branch| copy_path_item("Copy Branch Name", branch)).collect()
+}
+
+/// The interaction group: reveal a path in Finder or an installed editor.
+pub(super) fn navigation_reveal_group(path: &Path) -> Vec<MenuItem> {
+    vec![
+        MenuItem::new("Reveal in Finder").on_click({
+            let path = path.to_path_buf();
+            move |_, _| reveal_path(&path)
+        }),
+        MenuItem::new("Reveal in IDEA").on_click({
+            let path = path.to_path_buf();
+            move |_, _| reveal_in_editor(ExternalEditor::Idea, &path)
+        }),
+        MenuItem::new("Reveal in VSCode").on_click({
+            let path = path.to_path_buf();
+            move |_, _| reveal_in_editor(ExternalEditor::VSCode, &path)
+        }),
+        MenuItem::new("Reveal in Zed").on_click({
+            let path = path.to_path_buf();
+            move |_, _| reveal_in_editor(ExternalEditor::Zed, &path)
+        }),
+    ]
+}
+
+/// Joins non-empty navigation menu groups with the standard hairline separator.
+pub(super) fn grouped_menu(groups: impl IntoIterator<Item = Vec<MenuItem>>) -> Menu {
+    let mut menu = Menu::new();
+    let mut separated = false;
+    for group in groups {
+        if group.is_empty() {
+            continue;
+        }
+        if separated {
+            menu = menu.separator();
+        }
+        for item in group {
+            menu = menu.item(item);
+        }
+        separated = true;
+    }
+    menu
 }
 
 /// Upstream BlameView mounted as a gutter column, showing author and absolute date.
@@ -1460,6 +1510,25 @@ fn blame_view(id: impl Into<gpui_kit::ElementId>, source: &str, blame: &[BlameLi
 /// Shows a path in Finder; Grove is a macOS-only application.
 fn reveal_path(path: &Path) {
     let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+}
+
+#[derive(Clone, Copy)]
+enum ExternalEditor {
+    Idea,
+    VSCode,
+    Zed,
+}
+
+/// Opens a path through the editor CLI, falling back to its macOS application bundle.
+fn reveal_in_editor(editor: ExternalEditor, path: &Path) {
+    let (program, app) = match editor {
+        ExternalEditor::Idea => ("idea", "IntelliJ IDEA"),
+        ExternalEditor::VSCode => ("code", "Visual Studio Code"),
+        ExternalEditor::Zed => ("zed", "Zed"),
+    };
+    if std::process::Command::new(program).arg(path).spawn().is_err() {
+        let _ = std::process::Command::new("/usr/bin/open").arg("-a").arg(app).arg(path).spawn();
+    }
 }
 
 impl Render for Grove {
