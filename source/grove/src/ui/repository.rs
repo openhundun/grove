@@ -157,7 +157,7 @@ impl Grove {
                                                         .border_1()
                                                         .border_color(rgb(BORDER))
                                                         .text_color(rgb(META))
-                                                        .child("Workspace"),
+                                                        .child("WORKSPACE"),
                                                 )
                                             }),
                                     )

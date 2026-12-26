@@ -49,7 +49,7 @@ impl Grove {
         let (staged_additions, staged_deletions) = list_totals(&data.staged_list);
         let mut additions = [unstaged_additions, staged_additions].into_iter().flatten().max().unwrap_or(0);
         let mut deletions = [unstaged_deletions, staged_deletions].into_iter().flatten().max().unwrap_or(0);
-        let mut author_width: f32 = 0.;
+        let mut author_width = text_width(window, "UNSTAGED", &typography.font_family, size, weight).max(text_width(window, "STAGED", &typography.font_family, size, weight));
         let mut author_list: Vec<&str> = Vec::new();
         let mut widest_date = "";
         for commit in &data.commit_list {
@@ -117,7 +117,18 @@ impl Grove {
             .hover(|this| this.bg(rgb(SURFACE)))
             .cursor_pointer()
             .child(history_graph(columns.graph, columns.graph_span, row_height, rail_color))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+            .child(
+                div()
+                    .w(px(columns.author))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(rgb(MUTED))
+                    .child(label),
+            )
+            .child(div().w(px(columns.date)).flex_shrink_0())
+            .child(div().flex_1().min_w_0())
             .child(stat_cell(additions, '+', columns.additions, ADDITIONS_COLOR, numeric_font))
             .child(stat_cell(deletions, '−', columns.deletions, DELETIONS_COLOR, numeric_font))
             .on_click(cx.listener(move |this, _, _, cx| this.select_row(selection, cx)))
@@ -451,17 +462,8 @@ impl Grove {
             let (unstaged_additions, unstaged_deletions) = list_totals(&data.unstaged_list);
             let (staged_additions, staged_deletions) = list_totals(&data.staged_list);
             body = body
-                .child(self.history_row(
-                    HistorySelection::Unstaged,
-                    "Unstaged changes".into(),
-                    0,
-                    unstaged_additions,
-                    unstaged_deletions,
-                    columns,
-                    numeric_font,
-                    cx,
-                ))
-                .child(self.history_row(HistorySelection::Staged, "Staged changes".into(), 1, staged_additions, staged_deletions, columns, numeric_font, cx));
+                .child(self.history_row(HistorySelection::Unstaged, "UNSTAGED".into(), 0, unstaged_additions, unstaged_deletions, columns, numeric_font, cx))
+                .child(self.history_row(HistorySelection::Staged, "STAGED".into(), 1, staged_additions, staged_deletions, columns, numeric_font, cx));
         }
         let Some(range) = &self.view().compare_range else {
             return body;
@@ -507,17 +509,8 @@ impl Grove {
                     let (unstaged_additions, unstaged_deletions) = list_totals(&data.unstaged_list);
                     let (staged_additions, staged_deletions) = list_totals(&data.staged_list);
                     body = body
-                        .child(self.history_row(
-                            HistorySelection::Unstaged,
-                            "Unstaged changes".into(),
-                            0,
-                            unstaged_additions,
-                            unstaged_deletions,
-                            columns,
-                            &numeric_font,
-                            cx,
-                        ))
-                        .child(self.history_row(HistorySelection::Staged, "Staged changes".into(), 1, staged_additions, staged_deletions, columns, &numeric_font, cx));
+                        .child(self.history_row(HistorySelection::Unstaged, "UNSTAGED".into(), 0, unstaged_additions, unstaged_deletions, columns, &numeric_font, cx))
+                        .child(self.history_row(HistorySelection::Staged, "STAGED".into(), 1, staged_additions, staged_deletions, columns, &numeric_font, cx));
                 }
                 for (index, commit) in data.commit_list.iter().enumerate() {
                     if filtering && !(commit.subject.to_lowercase().contains(&query) || commit.author.to_lowercase().contains(&query) || commit.oid.to_lowercase().contains(&query)) {
