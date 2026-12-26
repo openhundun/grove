@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 mod fs_watch;
 mod icon;
+mod metrics;
 mod patch_view;
 mod paths;
 mod settings;
@@ -9,11 +10,11 @@ mod terminal_session;
 mod ui;
 mod workspace_state;
 
+use crate::metrics::CHROME;
 use gpui_kit::component::Theme;
 use gpui_kit::component::ThemeMode;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
-use ui::CHROME;
 use ui::ChangesMode;
 use ui::FilesMode;
 use ui::FindInFile;

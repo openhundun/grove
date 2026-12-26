@@ -18,17 +18,17 @@ impl Grove {
             h_flex()
                 .size_full()
                 .items_center()
-                .gap(px(3.))
+                .gap(px(SPACE_1))
                 .child(
                     h_flex()
                         .min_w_0()
                         .max_w_full()
-                        .gap(px(3.))
+                        .gap(px(SPACE_1))
                         .child(
                             h_flex()
                                 .id("workspace-tabs")
                                 .min_w_0()
-                                .gap(px(3.))
+                                .gap(px(SPACE_1))
                                 .overflow_x_scroll()
                                 .children(self.workspace_list.iter().enumerate().map(|(index, workspace)| {
                                     let label = workspace.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -43,15 +43,15 @@ impl Grove {
                                         .h(px(CHROME))
                                         .min_w(px(72.))
                                         .max_w(px(200.))
-                                        .px(px(8.))
-                                        .gap(px(6.))
-                                        .rounded(px(4.))
+                                        .px(px(SPACE_2))
+                                        .gap(px(SPACE_1_5))
+                                        .rounded(px(RADIUS_MD))
                                         .cursor_pointer()
                                         .border_1()
                                         .border_color(rgb(if index == self.active { 0xd2d2d7 } else { SURFACE }))
                                         .when(index == self.active, |this| this.bg(rgb(BG)))
                                         .hover(|this| this.bg(rgb(0xebebef)))
-                                        .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(rgb(if index == 0 { 0x58c4b0 } else { 0x9b8afb })))
+                                        .child(div().size(px(DOT)).flex_shrink_0().rounded_full().bg(rgb(if index == 0 { 0x58c4b0 } else { 0x9b8afb })))
                                         .child(
                                             div()
                                                 .min_w_0()
@@ -70,12 +70,12 @@ impl Grove {
                                                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                                 .child(
                                                     Button::new(("close-workspace", workspace_id))
-                                                        .child(icon_view(IconName::X, 12., SECONDARY))
+                                                        .child(icon_view(IconName::X, ICON_SM, SECONDARY))
                                                         .accessibility_label(close_label)
                                                         .ghost()
                                                         .xsmall()
-                                                        .w(px(16.))
-                                                        .h(px(16.))
+                                                        .w(px(SPACE_4))
+                                                        .h(px(SPACE_4))
                                                         .p_0()
                                                         .on_click(cx.listener(move |this, _, window, cx| {
                                                             cx.stop_propagation();
@@ -101,11 +101,11 @@ impl Grove {
                                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(
                                     Button::new("add-workspace")
-                                        .child(icon_view(IconName::Plus, 12., SECONDARY))
+                                        .child(icon_view(IconName::Plus, ICON_SM, SECONDARY))
                                         .accessibility_label("Add workspace")
                                         .ghost()
                                         .xsmall()
-                                        .w(px(24.))
+                                        .w(px(SPACE_6))
                                         .h(px(CHROME))
                                         .p_0()
                                         .rounded_none()
@@ -118,7 +118,7 @@ impl Grove {
                                 ),
                         ),
                 )
-                .child(div().flex_1().min_w(px(32.)).h_full()),
+                .child(div().flex_1().min_w(px(SPACE_8)).h_full()),
         )
     }
 
@@ -231,15 +231,15 @@ impl Grove {
                 .cursor_pointer()
                 .child(
                     div()
-                        .size(px(22.))
+                        .size(px(SPACE_6))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(3.))
+                        .rounded(px(RADIUS_SM))
                         .border_1()
                         .border_color(rgb(if selected { 0xa9c8ed } else { SURFACE }))
                         .when(selected, |this| this.bg(rgb(SELECT)))
-                        .child(icon_view(icon, 16., if selected { ACCENT } else { MUTED })),
+                        .child(icon_view(icon, ICON_MD, if selected { ACCENT } else { MUTED })),
                 )
         };
         v_flex()
@@ -309,7 +309,7 @@ impl Grove {
             .h(px(CHROME))
             .flex_shrink_0()
             .items_center()
-            .pr(px(10.))
+            .pr(px(SPACE_2))
             .bg(rgb(SURFACE))
             .border_t_1()
             .border_color(rgb(BORDER))
@@ -327,7 +327,7 @@ impl Grove {
                         })),
                 ),
             )
-            .children(position_label.map(|label| div().id("cursor-position").role(Role::Label).pl(px(4.)).text_color(rgb(MUTED)).child(label)))
+            .children(position_label.map(|label| div().id("cursor-position").role(Role::Label).pl(px(SPACE_1)).text_color(rgb(MUTED)).child(label)))
             .child(div().flex_1())
             .child(self.memory_meter.clone())
     }

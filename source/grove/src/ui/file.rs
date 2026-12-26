@@ -218,7 +218,7 @@ impl Grove {
         } else {
             self.settings.changes_panel.indent_size
         };
-        let row_height = typography.row_height().max(18.);
+        let row_height = typography.row_height().max(ROW);
         // With no row selected a comparison shows the whole pull request's file list.
         let all_changes = !is_files && self.state().base_ref.is_some() && matches!(self.state().history, HistorySelection::Comparison);
         let title = if is_files {
@@ -285,8 +285,8 @@ impl Grove {
                     .selected(self.state().file == FileSelection::Message)
                     .h(px(row_height))
                     .flex_shrink_0()
-                    .pl(px(8.))
-                    .pr(px(8.))
+                    .pl(px(SPACE_2))
+                    .pr(px(SPACE_2))
                     .py_0()
                     .rounded_none()
                     .overflow_hidden()
@@ -297,9 +297,9 @@ impl Grove {
                             .w_full()
                             .h_full()
                             .min_w_0()
-                            .gap(px(4.))
+                            .gap(px(SPACE_1))
                             .refine_style(&typography.style())
-                            .child(div().flex_shrink_0().child(icon::file(Path::new("COMMIT_MSG"), 12.)))
+                            .child(div().flex_shrink_0().child(icon::file(Path::new("COMMIT_MSG"), ICON_SM)))
                             .child(div().flex_shrink_0().whitespace_nowrap().child("COMMIT_MSG")),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -321,14 +321,14 @@ impl Grove {
             let (node_index, node) = (*node_index, *node);
             let next_depth = row_entry_list.get(position + 1).map(|(_, next)| next.depth);
             // Row-local icon grid: 2px selection border + 8px inset + icon centre.
-            let icon_centre = |level: usize| 2. + 8. + level as f32 * indent_size + 6.;
+            let icon_centre = |level: usize| SELECTION_BAR + SPACE_2 + level as f32 * indent_size + ICON_SM / 2.;
             let guide_list: Vec<f32> = (0..node.depth).map(icon_centre).collect();
             let stub_x = matches!(node.kind, FileTreeNodeKind::Directory { .. })
                 .then(|| next_depth.filter(|next| *next > node.depth))
                 .flatten()
                 .map(|_| icon_centre(node.depth));
             let guide = if tree {
-                tree_guide(guide_list, stub_x, 2. + 8. + node.depth as f32 * indent_size, row_height)
+                tree_guide(guide_list, stub_x, SELECTION_BAR + SPACE_2 + node.depth as f32 * indent_size, row_height)
             } else {
                 div().into_any_element()
             };
@@ -379,8 +379,8 @@ impl Grove {
                                         .tab_index(0)
                                         .h(px(row_height))
                                         .flex_shrink_0()
-                                        .pl(px(8. + node.depth as f32 * indent_size))
-                                        .pr(px(8.))
+                                        .pl(px(SPACE_2 + node.depth as f32 * indent_size))
+                                        .pr(px(SPACE_2))
                                         .py_0()
                                         .rounded_none()
                                         .overflow_hidden()
@@ -391,9 +391,9 @@ impl Grove {
                                         .child(
                                             h_flex()
                                                 .min_w_0()
-                                                .gap(px(4.))
+                                                .gap(px(SPACE_1))
                                                 .refine_style(&typography.style())
-                                                .child(div().flex_shrink_0().child(icon::folder(!collapsed, 12.)))
+                                                .child(div().flex_shrink_0().child(icon::folder(!collapsed, ICON_SM)))
                                                 .child(div().flex_shrink_0().whitespace_nowrap().child(node.name.clone())),
                                         )
                                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -428,9 +428,9 @@ impl Grove {
                         .w_full()
                         .h_full()
                         .min_w_0()
-                        .gap(px(4.))
+                        .gap(px(SPACE_1))
                         .refine_style(&typography.style())
-                        .child(div().flex_shrink_0().child(icon::file(&node.path, 12.)))
+                        .child(div().flex_shrink_0().child(icon::file(&node.path, ICON_SM)))
                         .child(div().flex_shrink_0().whitespace_nowrap().child(if tree { node.name.clone() } else { node.display.clone() }));
                     if !is_files && let Some(change) = self.view().history_data.as_ref().and_then(|data| data.file_list.get(index)) {
                         if let Some(additions) = change.additions {
@@ -489,8 +489,8 @@ impl Grove {
                                         .py_0()
                                         .rounded_none()
                                         .overflow_hidden()
-                                        .pl(px(if tree { 8. + node.depth as f32 * indent_size } else { 8. }))
-                                        .pr(px(8.))
+                                        .pl(px(if tree { SPACE_2 + node.depth as f32 * indent_size } else { SPACE_2 }))
+                                        .pr(px(SPACE_2))
                                         .border_l_2()
                                         .border_color(rgb(if selected { ACCENT } else { BG }))
                                         // Guides sit between the row background and its icons.

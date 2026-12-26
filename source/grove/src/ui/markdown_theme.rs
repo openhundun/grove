@@ -1,5 +1,6 @@
 //! Native GitHub light Markdown presentation; CSS cannot be applied to GPUI elements.
 //! Palette and proportions follow github-markdown-css, with Preview typography as the base.
+use crate::metrics::*;
 use crate::settings::Typography;
 use ely_core::forms::code_highlights_with;
 use ely_core::forms::syntax_fenced;
@@ -123,7 +124,7 @@ fn github_style(typography: &Typography) -> TextViewStyle {
         .font_weight(FontWeight(f32::from(typography.font_weight)))
         .bg(rgb(CODE_BACKGROUND))
         .text_color(rgb(FOREGROUND))
-        .rounded(px(6.))
+        .rounded(px(RADIUS_LG))
         .px(px(font_size * 0.4))
         .py(px(font_size * 0.2));
     let mut code_block = typography
@@ -131,14 +132,14 @@ fn github_style(typography: &Typography) -> TextViewStyle {
         .bg(rgb(CODE_BACKGROUND))
         .text_color(rgb(FOREGROUND))
         .border_0()
-        .rounded(px(6.))
-        .p(px(16.))
-        .pt(px(font_size * typography.line_height + 16.))
+        .rounded(px(RADIUS_LG))
+        .p(px(SPACE_4))
+        .pt(px(font_size * typography.leading() + SPACE_4))
         .whitespace_nowrap();
     // The native actions hook supplies each code block's stable element id,
     // allowing its no-wrap content to scroll horizontally without a WebView.
     code_block.overflow.x = Some(Overflow::Scroll);
-    let mut table = typography.style().bg(rgb(BACKGROUND)).border_1().border_color(rgb(BORDER)).rounded(px(6.));
+    let mut table = typography.style().bg(rgb(BACKGROUND)).border_1().border_color(rgb(BORDER)).rounded(px(RADIUS_LG));
     table.overflow.x = Some(Overflow::Scroll);
 
     TextViewStyle::default()
@@ -181,5 +182,5 @@ fn github_style(typography: &Typography) -> TextViewStyle {
         .with_list_style(StyleRefinement::default().text_color(rgb(FOREGROUND)))
         .with_table(table)
         .with_table_head(StyleRefinement::default().bg(rgb(BACKGROUND)).font_weight(FontWeight::SEMIBOLD))
-        .with_table_cell(StyleRefinement::default().px(px(13.)).py(px(6.)).border_color(rgb(BORDER)))
+        .with_table_cell(StyleRefinement::default().px(px(SPACE_3)).py(px(SPACE_1_5)).border_color(rgb(BORDER)))
 }

@@ -137,7 +137,7 @@ impl Session {
                 typography.font_family.clone(),
                 typography.font_size,
                 FontWeight(typography.font_weight as f32),
-                typography.line_height,
+                typography.leading(),
                 cx,
             )
         });

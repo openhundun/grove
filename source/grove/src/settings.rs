@@ -64,16 +64,20 @@ impl Default for Typography {
 }
 
 impl Typography {
+    pub fn leading(&self) -> f32 {
+        self.line_height.max(crate::metrics::LEADING_MIN)
+    }
+
     pub fn style(&self) -> StyleRefinement {
         StyleRefinement::default()
             .font_family(self.font_family.clone())
             .text_size(px(self.font_size))
             .font_weight(FontWeight(self.font_weight as f32))
-            .line_height(relative(self.line_height))
+            .line_height(relative(self.leading()))
     }
 
     pub fn row_height(&self) -> f32 {
-        (self.font_size * self.line_height).max(14.0) + 2.0
+        (self.font_size * self.leading()).max(14.0) + 2.0
     }
 
     fn from_json(root: &Map<String, Value>, component: &str, defaults: Self) -> Result<Self, String> {

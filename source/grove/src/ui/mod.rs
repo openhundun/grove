@@ -1,6 +1,7 @@
 use crate::fs_watch;
 use crate::icon::view as icon_view;
 use crate::icon::{self};
+use crate::metrics::*;
 use crate::settings::DiffContextMode;
 use crate::settings::DiffViewMode;
 use crate::settings::FontTarget;
@@ -78,13 +79,11 @@ const META: u32 = 0x86868b;
 const BORDER: u32 = 0xe8e8ed;
 const ACCENT: u32 = 0x0071e3;
 const SELECT: u32 = 0xeaf2fd;
-/// Every full-height chrome strip: the window title bar, the mode rail column, panel headers, and the status bar.
-pub(super) const CHROME: f32 = 28.;
 /// Solid tree guides sit one hairline above the panel surface.
 const TREE_GUIDE: u32 = 0xd2d2d7;
 
 actions!(grove, [ChangesMode, FilesMode, TerminalMode, HistoryMode, ToggleDock, NewTerminal, FindInFile]);
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum DragAxis {
     Column,
     Row,
@@ -399,13 +398,13 @@ impl Grove {
                 for view in &self.workspace_list {
                     if let Some(editor) = &view.message_editor {
                         editor.update(cx, |editor, cx| {
-                            editor.set_typography(value.font_family.clone(), value.font_size, FontWeight(value.font_weight as f32), value.line_height, cx)
+                            editor.set_typography(value.font_family.clone(), value.font_size, FontWeight(value.font_weight as f32), value.leading(), cx)
                         });
                     }
                     for file in view.file_map.values() {
                         if let Some(editor) = &file.editor {
                             editor.update(cx, |editor, cx| {
-                                editor.set_typography(value.font_family.clone(), value.font_size, FontWeight(value.font_weight as f32), value.line_height, cx)
+                                editor.set_typography(value.font_family.clone(), value.font_size, FontWeight(value.font_weight as f32), value.leading(), cx)
                             });
                         }
                     }
@@ -416,7 +415,7 @@ impl Grove {
                     for session in &view.session_list {
                         if let Some(terminal) = &session.terminal {
                             terminal.update(cx, |terminal, cx| {
-                                terminal.set_typography(value.font_family.clone(), value.font_size, FontWeight(value.font_weight as f32), value.line_height, cx)
+                                terminal.set_typography(value.font_family.clone(), value.font_size, FontWeight(value.font_weight as f32), value.leading(), cx)
                             });
                         }
                     }
@@ -1204,7 +1203,7 @@ impl Grove {
                     .font_family(typography.font_family.clone())
                     .font_size(typography.font_size)
                     .font_weight(FontWeight(typography.font_weight as f32))
-                    .line_height(typography.line_height)
+                    .line_height(typography.leading())
                     .gutter_strip(true)
                     .adaptive_gutter(true)
                     .read_only()
@@ -1241,7 +1240,7 @@ impl Grove {
                     .font_family(self.settings.editor.font_family.clone())
                     .font_size(self.settings.editor.font_size)
                     .font_weight(FontWeight(self.settings.editor.font_weight as f32))
-                    .line_height(self.settings.editor.line_height)
+                    .line_height(self.settings.editor.leading())
                     .gutter_strip(true)
                     .adaptive_gutter(true)
                     .read_only()
@@ -1302,7 +1301,7 @@ impl Grove {
             .flex_shrink_0()
             .min_w_0()
             .overflow_hidden()
-            .pl(px(8.))
+            .pl(px(SPACE_2))
             .items_center()
             .bg(rgb(SURFACE))
             .border_b_1()
@@ -1313,11 +1312,11 @@ impl Grove {
     }
     fn icon_button(&self, id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>) -> Button {
         Button::new(id)
-            .child(icon_view(icon, 12., SECONDARY))
+            .child(icon_view(icon, ICON_SM, SECONDARY))
             .accessibility_label(label)
             .ghost()
             .xsmall()
-            .w(px(24.))
+            .w(px(SPACE_6))
             .h(px(CHROME))
             .p_0()
             .rounded_none()
@@ -1348,7 +1347,7 @@ impl Grove {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon_view(IconName::Search, 12., MUTED)),
+                    .child(icon_view(IconName::Search, ICON_SM, MUTED)),
             )
             .child(
                 div()
@@ -1369,7 +1368,7 @@ impl Grove {
     }
     fn notice(&self, message: impl Into<SharedString>) -> AnyElement {
         div()
-            .p(px(16.))
+            .p(px(SPACE_4))
             .refine_style(&self.settings.secondary_ui_style())
             .text_color(rgb(MUTED))
             .child(message.into())
@@ -1377,20 +1376,22 @@ impl Grove {
     }
     fn splitter(&self, axis: DragAxis, position: f32, cx: &mut Context<Self>) -> AnyElement {
         let column = matches!(axis, DragAxis::Column);
+        let dragging = self.drag_axis == Some(axis);
         div()
             .id(if column { "column-divider" } else { "row-divider" })
             .role(Role::Splitter)
             .absolute()
-            .when(column, |this| this.left(px(position - 4.)).top_0().w(px(9.)).h_full().cursor_col_resize())
-            .when(!column, |this| this.top(px(position - 4.)).left_0().h(px(9.)).w_full().cursor_row_resize())
+            .when(column, |this| this.left(px(position - SPLITTER_GUTTER)).top_0().w(px(SPLITTER_HIT)).h_full().cursor_col_resize())
+            .when(!column, |this| this.top(px(position - SPLITTER_GUTTER)).left_0().h(px(SPLITTER_HIT)).w_full().cursor_row_resize())
             .child(
                 div()
                     .absolute()
                     .bg(rgb(BORDER))
-                    .when(column, |this| this.left(px(4.)).top_0().w(px(1.)).h_full())
-                    .when(!column, |this| this.top(px(4.)).left_0().h(px(1.)).w_full()),
+                    .when(column, |this| this.left(px(SPLITTER_GUTTER)).top_0().w(px(HAIRLINE)).h_full())
+                    .when(!column, |this| this.top(px(SPLITTER_GUTTER)).left_0().h(px(HAIRLINE)).w_full()),
             )
-            .hover(|this| this.bg(rgba(0x0071e318)))
+            .hover(|this| this.bg(rgba(SPLITTER_GLOW)))
+            .when(dragging, |this| this.bg(rgba(SPLITTER_GLOW)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1426,7 +1427,7 @@ fn tree_guide(guide_list: Vec<f32>, stub_x: Option<f32>, content_left: f32, row_
             let top = bounds.origin.y - pad;
             let middle = bounds.origin.y + height / 2.;
             let bottom = bounds.origin.y + height + pad;
-            let mut path = PathBuilder::stroke(px(1.));
+            let mut path = PathBuilder::stroke(px(HAIRLINE));
             for x in &guide_list {
                 path.move_to(point(bounds.origin.x + px(*x), top));
                 path.line_to(point(bounds.origin.x + px(*x), bottom));

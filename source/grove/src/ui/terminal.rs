@@ -364,7 +364,7 @@ impl Grove {
                     h_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(6.))
+                        .gap(px(SPACE_1_5))
                         .overflow_hidden()
                         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(title.clone()))
                         .child(
@@ -395,7 +395,7 @@ impl Grove {
                 ContextMenu::new(("session-menu", session_id), menu).w_full().flex_shrink_0().child(
                     h_flex()
                         .w_full()
-                        .h(px(typography.row_height().max(CHROME)))
+                        .h(px(typography.row_height().max(ROW)))
                         .min_w_0()
                         .items_center()
                         .child(
@@ -406,7 +406,7 @@ impl Grove {
                                 .min_w_0()
                                 .h_full()
                                 .py_0()
-                                .px(px(8.))
+                                .px(px(SPACE_2))
                                 .rounded_none()
                                 .overflow_hidden()
                                 .child(
@@ -415,9 +415,9 @@ impl Grove {
                                         .h_full()
                                         .min_w_0()
                                         .items_center()
-                                        .gap(px(4.))
+                                        .gap(px(SPACE_1))
                                         .refine_style(&typography.style())
-                                        .child(div().flex_shrink_0().child(icon_view(IconName::Terminal, 12., MUTED)))
+                                        .child(div().flex_shrink_0().child(icon_view(IconName::Terminal, ICON_SM, MUTED)))
                                         .child(content),
                                 )
                                 .on_click(cx.listener(move |this, _, window, cx| this.select_terminal(workspace_id, session_id, window, cx))),

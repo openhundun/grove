@@ -10,21 +10,19 @@ use gpui::ScrollHandle;
 use gpui_kit::ElementId;
 
 /// The spacer between two table columns; at the commits face it reads as one or two letters.
-const COLUMN_GAP: f32 = 8.;
+const COLUMN_GAP: f32 = SPACE_2;
 /// Dense lists share one minimum row height so commits line up with files and repositories.
-const MIN_ROW_HEIGHT: f32 = 18.;
-/// Commit text keeps enough leading that glyph descenders are not clipped by ellipsis cells.
-const MIN_LINE_HEIGHT: f32 = 1.25;
+const MIN_ROW_HEIGHT: f32 = ROW;
 /// Extra room for the fixed worktree labels so text shaping cannot trigger an ellipsis.
-const LABEL_SLACK: f32 = 4.;
+const LABEL_SLACK: f32 = SPACE_1;
 /// Horizontal inset shared by every row in the commit list.
-const ROW_PADDING: f32 = 8.;
+const ROW_PADDING: f32 = SPACE_2;
 /// One commit graph lane, matching Ely's compact lane pitch.
-const GRAPH_LANE_WIDTH: f32 = 16.;
+const GRAPH_LANE_WIDTH: f32 = SPACE_4;
 /// One compact author avatar in the commit table.
-const AVATAR_SIZE: f32 = 14.;
+const AVATAR_SIZE: f32 = AVATAR;
 /// Gap between an author's avatar and name.
-const AVATAR_GAP: f32 = 4.;
+const AVATAR_GAP: f32 = SPACE_1;
 /// A very long author name may not eat the subject column.
 const AUTHOR_MAX_WIDTH: f32 = 160.;
 /// Line-count columns are right-aligned cells of one headerless table.
@@ -105,7 +103,7 @@ impl Grove {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let typography = &self.settings.commits;
-        let line_height = typography.line_height.max(MIN_LINE_HEIGHT);
+        let line_height = typography.leading();
         let row_height = (typography.font_size * line_height).max(MIN_ROW_HEIGHT - 2.).max(14.) + 2.;
         let selected = self.state().history == selection;
         let rail_color = cx.theme().colors.chart[0];
@@ -155,7 +153,7 @@ impl Grove {
             return div().into_any_element();
         };
         let typography = &self.settings.commits;
-        let line_height = typography.line_height.max(MIN_LINE_HEIGHT);
+        let line_height = typography.leading();
         let row_height = (typography.font_size * line_height).max(MIN_ROW_HEIGHT - 2.).max(14.) + 2.;
         let selected = self.state().history == HistorySelection::Commit(index);
         let mut graph = graph.clone();
@@ -321,7 +319,7 @@ impl Grove {
         let title_width = text_width(window, "Commits", &ui.font_family, ui.font_size, ui.font_weight);
         // Header padding, the title, the refresh action, the gaps and the arrow are fixed.
         let gap_count = COMPARE_BOX_COUNT - 1.;
-        let fixed = 8. + title_width + 24. + COMPARE_ROW_GAP * gap_count + COMPARE_ARROW_WIDTH;
+        let fixed = SPACE_2 + title_width + SPACE_6 + COMPARE_ROW_GAP * gap_count + COMPARE_ARROW_WIDTH;
         ((panel_width - fixed) / COMPARE_BOX_COUNT).clamp(COMPARE_BOX_MIN_WIDTH, COMPARE_BOX_WIDTH)
     }
 
@@ -560,12 +558,12 @@ const COMPARE_BOX_COUNT: f32 = 3.;
 const COMPARE_BOX_WIDTH: f32 = 200.;
 const COMPARE_BOX_MIN_WIDTH: f32 = 64.;
 /// The comparison row's own spacing: the gap between its children and the arrow between the pairs.
-const COMPARE_ROW_GAP: f32 = 5.;
-const COMPARE_ARROW_WIDTH: f32 = 12.;
+const COMPARE_ROW_GAP: f32 = SPACE_1;
+const COMPARE_ARROW_WIDTH: f32 = ICON_SM;
 /// Compact comparison menu rows and body padding; long branch lists scroll within one screen.
-const COMPARE_MENU_ROW_HEIGHT: f32 = 20.;
-const COMPARE_MENU_ROW_PADDING: f32 = 6.;
-const COMPARE_MENU_BODY_PADDING: f32 = 2.;
+const COMPARE_MENU_ROW_HEIGHT: f32 = ROW;
+const COMPARE_MENU_ROW_PADDING: f32 = SPACE_1_5;
+const COMPARE_MENU_BODY_PADDING: f32 = SPACE_0_5;
 
 /// A comparison dropdown: `trigger` opens a text-only panel exactly as wide as the box. A row
 /// press runs its action and closes the panel; a press outside, and Escape, close it too.
@@ -618,7 +616,7 @@ fn compare_menu(
                         .items_center()
                         .h(px(COMPARE_MENU_ROW_HEIGHT))
                         .px(px(COMPARE_MENU_ROW_PADDING))
-                        .rounded(px(3.))
+                        .rounded(px(RADIUS_SM))
                         .cursor_pointer()
                         .text_color(rgb(SECONDARY))
                         .hover(|this| this.bg(rgb(SURFACE)))
@@ -663,16 +661,16 @@ fn compare_box(label: impl Into<SharedString>, chevron: bool, muted: bool, width
         .flex_shrink_0()
         .w(px(width))
         .items_center()
-        .gap(px(3.))
-        .px(px(6.))
-        .h(px(20.))
-        .rounded(px(3.))
+        .gap(px(SPACE_1))
+        .px(px(SPACE_1_5))
+        .h(px(ROW))
+        .rounded(px(RADIUS_SM))
         .bg(rgb(BG))
         .border_1()
         .border_color(rgb(BORDER))
         .text_color(rgb(if muted { MUTED } else { SECONDARY }))
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
-        .when(chevron, |this| this.child(icon_view(IconName::ChevronDown, 12., MUTED)))
+        .when(chevron, |this| this.child(icon_view(IconName::ChevronDown, ICON_SM, MUTED)))
 }
 
 /// The graph lanes for one worktree's loaded commit list, from Ely's shared lane algorithm.
@@ -690,7 +688,7 @@ fn avatar_box(name: &str, index: usize) -> AnyElement {
         .items_center()
         .justify_center()
         .overflow_hidden()
-        .child(Avatar::new(("commit-author-avatar", index), name.to_owned()).size(AvatarSize::Xs))
+        .child(Avatar::new(("commit-author-avatar", index), name.to_owned()).size(AvatarSize::Xxs))
         .into_any_element()
 }
 

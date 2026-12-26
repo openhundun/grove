@@ -50,7 +50,7 @@ impl Grove {
         let tree = panel.tree;
         let fetching = self.view().fetching;
         let typography = &self.settings.repositories;
-        let row_height = typography.row_height().max(18.);
+        let row_height = typography.row_height().max(ROW);
         let workspace_root = self.view().root.clone();
         let owner = cx.weak_entity();
         let head = self.chrome("Repositories").child(div().flex_1()).child(
@@ -125,7 +125,7 @@ impl Grove {
                                     .tab_index(0)
                                     .h(px(row_height))
                                     .flex_shrink_0()
-                                    .px(px(8.))
+                                    .px(px(SPACE_2))
                                     .py_0()
                                     .rounded_none()
                                     .overflow_hidden()
@@ -133,7 +133,12 @@ impl Grove {
                                     .border_color(rgba(0x00000000))
                                     // Guides sit between the row background and its icons.
                                     .child(if tree {
-                                        tree_guide(Vec::new(), (!collapsed && !visible_worktree_list.is_empty()).then_some(2. + 8. + 6.), 2. + 8., row_height)
+                                        tree_guide(
+                                            Vec::new(),
+                                            (!collapsed && !visible_worktree_list.is_empty()).then_some(SELECTION_BAR + SPACE_2 + ICON_SM / 2.),
+                                            SELECTION_BAR + SPACE_2,
+                                            row_height,
+                                        )
                                     } else {
                                         div().into_any_element()
                                     })
@@ -141,10 +146,10 @@ impl Grove {
                                         h_flex()
                                             .w_full()
                                             .min_w_0()
-                                            .gap(px(4.))
+                                            .gap(px(SPACE_1))
                                             .items_center()
                                             .refine_style(&typography.style())
-                                            .child(div().flex_shrink_0().child(icon::folder(!collapsed, 12.)))
+                                            .child(div().flex_shrink_0().child(icon::folder(!collapsed, ICON_SM)))
                                             .child(div().flex_shrink_0().whitespace_nowrap().child(repo.name.clone()))
                                             .when(ahead_sum > 0, |this| this.child(state_badge(AHEAD_COLOR, format!("↑{ahead_sum}"))))
                                             .when(unknown_count > 0, |this| this.child(state_badge(META, "↑?")))
@@ -153,7 +158,7 @@ impl Grove {
                                                     div()
                                                         .flex_shrink_0()
                                                         .whitespace_nowrap()
-                                                        .px(px(4.))
+                                                        .px(px(SPACE_1))
                                                         .border_1()
                                                         .border_color(rgb(BORDER))
                                                         .text_color(rgb(META))
@@ -182,7 +187,7 @@ impl Grove {
                 for (worktree_index, worktree) in visible_worktree_list {
                     let label = worktree.label();
                     let selected = self.state().repo == repo_index && self.state().worktree == worktree_index;
-                    let guide_list = vec![2. + 8. + 6.];
+                    let guide_list = vec![SELECTION_BAR + SPACE_2 + ICON_SM / 2.];
                     let (ahead, behind) = worktree_track(worktree);
                     let branch = label.clone();
                     let worktree_file_name = worktree.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| label.clone());
@@ -233,31 +238,35 @@ impl Grove {
                                         .selected(selected)
                                         .h(px(row_height))
                                         .flex_shrink_0()
-                                        .px(px(8.))
+                                        .px(px(SPACE_2))
                                         .py_0()
                                         .rounded_none()
                                         .overflow_hidden()
                                         .border_l_2()
                                         .border_color(rgb(if selected { ACCENT } else { BG }))
                                         // Guides sit between the row background and its icons.
-                                        .child(if tree { tree_guide(guide_list, None, 2. + 8., row_height) } else { div().into_any_element() })
+                                        .child(if tree {
+                                            tree_guide(guide_list, None, SELECTION_BAR + SPACE_2, row_height)
+                                        } else {
+                                            div().into_any_element()
+                                        })
                                         .child(
                                             h_flex()
                                                 .w_full()
                                                 .min_w_0()
-                                                .gap(px(4.))
+                                                .gap(px(SPACE_1))
                                                 .items_center()
                                                 .refine_style(&typography.style())
                                                 .when(tree, |this| this.pl(px(self.settings.repository_panel.indent_size)))
                                                 .child(
-                                                    h_flex().flex_shrink_0().gap(px(2.)).child(
+                                                    h_flex().flex_shrink_0().gap(px(SPACE_0_5)).child(
                                                         self.icon_button(
                                                             ("open-worktree-files", open_index),
                                                             IconName::GitBranch,
                                                             format!("Open Files for {label} · {}", worktree.path.display()),
                                                         )
                                                         .tab_index(0)
-                                                        .w(px(16.))
+                                                        .w(px(SPACE_4))
                                                         .h(px(row_height))
                                                         .text_color(rgb(0x1a7f6b))
                                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -276,7 +285,7 @@ impl Grove {
                                                     h_flex()
                                                         .flex_shrink_0()
                                                         .whitespace_nowrap()
-                                                        .gap(px(4.))
+                                                        .gap(px(SPACE_1))
                                                         .when(!tree, |this| this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(MUTED)).child(repo.name.clone())))
                                                         .child(div().flex_shrink_0().whitespace_nowrap().child(label)),
                                                 )

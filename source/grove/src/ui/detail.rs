@@ -258,7 +258,7 @@ impl Grove {
         if let Some(error) = &self.find.error {
             widget = widget.error(error.clone());
         }
-        div().absolute().top(px(6.)).right(px(12.)).child(widget).into_any_element()
+        div().absolute().top(px(SPACE_1_5)).right(px(SPACE_3)).child(widget).into_any_element()
     }
 
     fn navigate_diff(&mut self, workspace_id: usize, file_key: &FileKey, target: usize, cx: &mut Context<Self>) {
@@ -328,7 +328,7 @@ impl Grove {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p(px(18.))
+                    .p(px(SPACE_4))
                     .bg(rgb(0xffffff))
                     .child(super::markdown_theme::render(history.message.clone(), &self.settings.preview))
                     .into_any_element()
@@ -400,7 +400,7 @@ impl Grove {
                     .min_w_0()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p(px(18.))
+                    .p(px(SPACE_4))
                     .bg(rgb(0xffffff))
                     .child(super::markdown_theme::render(source.clone(), &self.settings.preview))
                     .into_any_element(),
@@ -544,7 +544,7 @@ impl Grove {
                     .font_family(self.settings.editor.font_family.clone())
                     .font_size(self.settings.editor.font_size)
                     .font_weight(FontWeight(f32::from(self.settings.editor.font_weight)))
-                    .line_height(self.settings.editor.line_height)
+                    .line_height(self.settings.editor.leading())
                     .layout(if split { DiffLayout::Split } else { DiffLayout::Unified });
                 let viewer = if let Some(highlighter) = file.diff_highlighter.clone() {
                     viewer.highlighter(highlighter)
@@ -564,7 +564,7 @@ impl Grove {
                         .size_full()
                         .overflow_scroll()
                         .whitespace_nowrap()
-                        .p(px(16.))
+                        .p(px(SPACE_4))
                         .text_color(rgb(MUTED))
                         .refine_style(&self.settings.editor.style())
                         .child(patch.to_string())
@@ -582,8 +582,8 @@ impl Grove {
             .children(file.data.notice.as_ref().filter(|_| file.diff.as_ref().is_some_and(|diff| !diff.is_empty())).map(|notice| {
                 div()
                     .flex_shrink_0()
-                    .px(px(8.))
-                    .py(px(4.))
+                    .px(px(SPACE_2))
+                    .py(px(SPACE_1))
                     .refine_style(&self.settings.secondary_ui_style())
                     .text_color(rgb(MUTED))
                     .child(notice.clone())
