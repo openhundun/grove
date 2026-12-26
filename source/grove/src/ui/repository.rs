@@ -53,7 +53,7 @@ impl Grove {
         let row_height = typography.row_height().max(ROW);
         let workspace_root = self.view().root.clone();
         let owner = cx.weak_entity();
-        let head = self.chrome("Repositories").child(div().flex_1()).child(
+        let head = self.chrome("REPOSITORY").child(div().flex_1()).child(
             h_flex()
                 .tab_group()
                 .flex_shrink_0()

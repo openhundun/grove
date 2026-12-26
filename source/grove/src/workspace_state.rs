@@ -42,33 +42,34 @@ impl FileSelection {
 
 pub struct ListPanelState {
     pub tree: bool,
-    /// 已规范为小写并去除首尾空白；仅影响显示，不改变选择或折叠状态。
+    /// 已去除首尾空白，按大小写不敏感正则匹配；仅影响显示，不改变选择或折叠状态。
     pub query: String,
+    query_cache: std::cell::RefCell<Option<(String, Option<regex::Regex>)>>,
     default_collapsed: bool,
     /// Scope is the absolute worktree path; relative directory overrides survive refreshes.
     path_override_map: HashMap<PathBuf, HashSet<PathBuf>>,
 }
 impl ListPanelState {
     pub fn new(tree: bool, default_expanded: bool) -> Self {
-        Self { tree, query: String::new(), default_collapsed: !default_expanded, path_override_map: HashMap::new() }
+        Self {
+            tree,
+            query: String::new(),
+            query_cache: std::cell::RefCell::new(None),
+            default_collapsed: !default_expanded,
+            path_override_map: HashMap::new(),
+        }
     }
 
     pub fn matches_query(&self, text: &str) -> bool {
         if self.query.is_empty() {
             return true;
         }
-        let mut text_iter = text.chars().flat_map(char::to_lowercase);
-        while let Some(first) = text_iter.next() {
-            let mut query_iter = self.query.chars();
-            if query_iter.next() != Some(first) {
-                continue;
-            }
-            let mut suffix_iter = text_iter.clone();
-            if query_iter.all(|expected| suffix_iter.next() == Some(expected)) {
-                return true;
-            }
+        let mut cache = self.query_cache.borrow_mut();
+        if !cache.as_ref().is_some_and(|(cached, _)| cached == &self.query) {
+            let compiled = regex::RegexBuilder::new(&self.query).case_insensitive(true).build().ok();
+            *cache = Some((self.query.clone(), compiled));
         }
-        false
+        cache.as_ref().and_then(|(_, compiled)| compiled.as_ref()).is_some_and(|re| re.is_match(text))
     }
 
     pub fn is_collapsed(&self, scope: &Path, path: &Path) -> bool {
@@ -362,5 +363,28 @@ mod tests {
         panel.query.clear();
         assert!(panel.is_collapsed(first_scope, first_path));
         assert!(!panel.is_collapsed(second_scope, second_path));
+    }
+
+    #[test]
+    fn navigation_search_matches_case_insensitive_regexes_and_rejects_invalid_patterns() {
+        let mut panel = ListPanelState::new(false, false);
+        panel.query = "(needle|other)".into();
+        assert!(panel.matches_query("src/NEEDLE.rs"));
+        assert!(panel.matches_query("other.rs"));
+        assert!(!panel.matches_query("haystack.rs"));
+
+        panel.query = "^src/".into();
+        assert!(panel.matches_query("src/main.rs"));
+        assert!(!panel.matches_query("tests/src/main.rs"));
+
+        panel.query = "READY".into();
+        assert!(panel.matches_query("ready"));
+
+        panel.query = "(".into();
+        assert!(!panel.matches_query("anything"));
+        assert!(!panel.matches_query("("));
+
+        panel.query.clear();
+        assert!(panel.matches_query("anything"));
     }
 }

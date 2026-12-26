@@ -285,11 +285,11 @@ impl Grove {
     pub(super) fn detail(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let message = self.state().mode == Mode::Changes && self.state().file == FileSelection::Message;
         let (title, refresh_id, refresh_label, refresh_target) = if message {
-            ("Message", "refresh-message", "Refresh commit message", RefreshTarget::History)
+            ("COMMIT_MSG", "refresh-message", "Refresh commit message", RefreshTarget::History)
         } else if self.state().mode == Mode::Files {
-            ("Preview", "refresh-preview", "Refresh file preview", RefreshTarget::File)
+            ("FILE", "refresh-preview", "Refresh file preview", RefreshTarget::File)
         } else {
-            ("Diff", "refresh-diff", "Refresh diff", RefreshTarget::File)
+            ("DIFF", "refresh-diff", "Refresh diff", RefreshTarget::File)
         };
         if let Some(notice) = &self.view().error {
             let head = self.chrome(title).child(div().flex_1()).child(self.refresh_button(refresh_id, refresh_label, refresh_target, cx));
@@ -299,7 +299,7 @@ impl Grove {
             let preview = self.state().preview;
             let workspace = self.active;
             let head = self
-                .chrome("Message")
+                .chrome("COMMIT_MSG")
                 .child(div().flex_1())
                 .child(
                     // The same toolbar position represents the current source/preview mode.
@@ -356,7 +356,7 @@ impl Grove {
             let blame_available = file.blame_column.is_some();
             let show_file_blame = file.editor.is_some() && !preview;
             let head = self
-                .chrome("Preview")
+                .chrome("FILE")
                 .child(div().flex_1())
                 .when(markdown, |head| {
                     head.child(
@@ -453,7 +453,7 @@ impl Grove {
             None => (!change_rows.is_empty()).then_some(0),
         };
         let head = self
-            .chrome("Diff")
+            .chrome("DIFF")
             .child(div().flex_1())
             .child(
                 self.icon_button("diff-previous", IconName::ChevronUp, "Previous diff in this file")
@@ -617,6 +617,7 @@ fn diff_change_rows(stretches: Rc<Vec<Stretch>>, open: Vec<usize>, folded_code: 
 
 fn editor_view(editor: &Entity<CodeEditor>, settings: &crate::settings::Settings, window: &Window, cx: &App) -> AnyElement {
     let scroll_handle = editor.read(cx).scroll_handle();
+    let code_inset = editor.read(cx).code_inset(window, cx);
     let id = editor.entity_id().as_u64();
     let visibility = if settings.editor_always_show_scrollbar {
         ScrollbarVisibility::Always
@@ -655,6 +656,7 @@ fn editor_view(editor: &Entity<CodeEditor>, settings: &crate::settings::Settings
                 .flex_none()
                 .h(track)
                 .min_h_0()
+                .child(div().flex_none().w(code_inset).h_full().bg(cx.theme().colors.sunken))
                 .child(
                     div().relative().flex_1().min_w_0().h_full().child(
                         Scrollbar::new(("editor-scrollbar-x", id), &scroll_handle, Axis::Horizontal)

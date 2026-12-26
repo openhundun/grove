@@ -53,6 +53,7 @@ use grove_core::data::*;
 use grove_runtime::bus;
 use jiff::Timestamp;
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -301,6 +302,8 @@ pub struct Grove {
     focus: FocusHandle,
     body_bounds: Rc<Cell<Bounds<Pixels>>>,
     drag_axis: Option<DragAxis>,
+    tab_drag: Option<usize>,
+    tab_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     settings: crate::settings::Settings,
     settings_panel: Entity<settings::SettingsPanel>,
     _settings_subscription: Subscription,
@@ -338,6 +341,8 @@ impl Grove {
             focus,
             body_bounds: Rc::new(Cell::new(Bounds::default())),
             drag_axis: None,
+            tab_drag: None,
+            tab_bounds: Rc::new(RefCell::new(HashMap::new())),
             settings,
             settings_panel,
             _settings_subscription: settings_subscription,
@@ -1090,18 +1095,47 @@ impl Grove {
         self.set_mode(Mode::Changes, cx);
     }
 
-    /// Opens a known file in the Files or Changes view, used by file context menus.
-    fn open_path_in_mode(&mut self, path: PathBuf, files: bool, cx: &mut Context<Self>) {
+    /// Opens a known file in the Files or Changes view and brings its row into view.
+    fn open_path_in_mode(&mut self, path: PathBuf, files: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.set_mode(if files { Mode::Files } else { Mode::Changes }, cx);
-        let view = &self.workspace_list[self.active];
-        let index = if files {
-            view.worktree_data.as_ref().and_then(|data| data.file_list.iter().position(|file| file == &path))
+        let active = self.active;
+        let search_index = if files { SearchPanel::Files.index() } else { SearchPanel::Changes.index() };
+        if files {
+            self.workspace_list[active].state.files_panel.query.clear();
         } else {
-            view.history_data.as_ref().and_then(|data| data.file_list.iter().position(|file| file.path == path))
-        };
-        if let Some(index) = index {
-            self.select_file(index, cx);
+            self.workspace_list[active].state.changes_panel.query.clear();
         }
+        if let Some(input) = self.workspace_list[active].search_input_list[search_index].clone()
+            && !input.read(cx).text().is_empty()
+        {
+            input.update(cx, |input, cx| input.set_text("", cx));
+        }
+        let view = &self.workspace_list[active];
+        let relative = view
+            .selected_worktree
+            .as_deref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| path.clone());
+        let index = if files {
+            view.worktree_data.as_ref().and_then(|data| data.file_list.iter().position(|file| file == &relative || file == &path))
+        } else {
+            view.history_data
+                .as_ref()
+                .and_then(|data| data.file_list.iter().position(|file| file.path == relative || file.path == path))
+        };
+        let Some(index) = index else { return };
+        self.select_file(index, cx);
+        let view = &self.workspace_list[active];
+        let (file_tree, panel) = if files {
+            (&view.files_tree, &view.state.files_panel)
+        } else {
+            (&view.changes_tree, &view.state.changes_panel)
+        };
+        if let Some(row) = file_tree.row_position(panel, index) {
+            view.file_scroll.scroll_to_item(row);
+        }
+        window.focus(&self.focus, cx);
     }
 
     fn open_worktree_files(&mut self, repo: usize, worktree: usize, cx: &mut Context<Self>) {
@@ -1168,7 +1202,7 @@ impl Grove {
                 let Some(index) = workspace_index(&this.workspace_list, workspace_id) else {
                     return;
                 };
-                let query = input.read(cx).text().trim().to_lowercase();
+                let query = input.read(cx).text().trim().to_string();
                 let state = &mut this.workspace_list[index].state;
                 let panel = match panel {
                     SearchPanel::Repositories => &mut state.repository_panel,
@@ -1772,6 +1806,12 @@ impl Render for Grove {
                         .text_color(rgb(FG))
                         .refine_style(&self.settings.secondary_ui_style())
                         .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                            if let Some(workspace_id) = this.tab_drag {
+                                let x = f32::from(event.position.x);
+                                this.drag_workspace_tab(workspace_id, x, cx);
+                                cx.stop_propagation();
+                                return;
+                            }
                             let Some(axis) = this.drag_axis else {
                                 return;
                             };
@@ -1789,8 +1829,20 @@ impl Render for Grove {
                             cx.stop_propagation();
                             cx.notify();
                         }))
-                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag_axis = None))
-                        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.drag_axis = None))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| {
+                                this.drag_axis = None;
+                                this.tab_drag = None;
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| {
+                                this.drag_axis = None;
+                                this.tab_drag = None;
+                            }),
+                        )
                         .child(self.title_bar(cx))
                         .child(body)
                         .child(self.status_bar(cx)),

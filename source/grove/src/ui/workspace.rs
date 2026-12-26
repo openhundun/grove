@@ -14,6 +14,7 @@ fn active_after_close(active: usize, closed: usize, count: usize) -> Option<usiz
 impl Grove {
     /// Browser-style workspace tabs share the native titlebar with traffic lights and empty drag space.
     pub(super) fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tab_bounds.borrow_mut().clear();
         TitleBar::new().h(px(CHROME)).bg(rgb(SURFACE)).border_color(rgb(BORDER)).child(
             h_flex()
                 .size_full()
@@ -49,6 +50,7 @@ impl Grove {
                                         .cursor_pointer()
                                         .border_1()
                                         .border_color(rgb(if index == self.active { 0xd2d2d7 } else { SURFACE }))
+                                        .when(self.tab_drag == Some(workspace_id), |this| this.border_color(rgb(ACCENT)).opacity(0.7))
                                         .when(index == self.active, |this| this.bg(rgb(BG)))
                                         .hover(|this| this.bg(rgb(0xebebef)))
                                         .child(div().size(px(DOT)).flex_shrink_0().rounded_full().bg(rgb(if index == 0 { 0x58c4b0 } else { 0x9b8afb })))
@@ -67,7 +69,13 @@ impl Grove {
                                                 .id(("close-workspace-control", workspace_id))
                                                 .flex_shrink_0()
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                .on_mouse_up(
+                                                    MouseButton::Left,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.tab_drag = None;
+                                                        cx.stop_propagation();
+                                                    }),
+                                                )
                                                 .child(
                                                     Button::new(("close-workspace", workspace_id))
                                                         .child(icon_view(IconName::X, ICON_SM, SECONDARY))
@@ -83,8 +91,26 @@ impl Grove {
                                                         })),
                                                 ),
                                         )
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .on_prepaint({
+                                            let tab_bounds = self.tab_bounds.clone();
+                                            move |bounds, _, _| {
+                                                tab_bounds.borrow_mut().insert(workspace_id, bounds);
+                                            }
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.tab_drag = Some(workspace_id);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .on_mouse_up(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.tab_drag = None;
+                                                cx.stop_propagation();
+                                            }),
+                                        )
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
                                             if let Some(index) = workspace_index(&this.workspace_list, workspace_id) {
@@ -98,7 +124,13 @@ impl Grove {
                                 .id("add-workspace-control")
                                 .flex_shrink_0()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.tab_drag = None;
+                                        cx.stop_propagation();
+                                    }),
+                                )
                                 .child(
                                     Button::new("add-workspace")
                                         .child(icon_view(IconName::Plus, ICON_SM, SECONDARY))
@@ -126,7 +158,35 @@ impl Grove {
         self.active = index;
         self.workspace_list[index].terminal_focus = self.state().terminal_visible();
         self.drag_axis = None;
+        self.tab_drag = None;
         window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Reorders workspace tabs under a live tab drag, keeping the active tab identity selected.
+    pub(super) fn drag_workspace_tab(&mut self, workspace_id: usize, pointer_x: f32, cx: &mut Context<Self>) {
+        let Some(source) = workspace_index(&self.workspace_list, workspace_id) else {
+            return;
+        };
+        let target = {
+            let bounds_map = self.tab_bounds.borrow();
+            self.workspace_list
+                .iter()
+                .filter(|workspace| workspace.id != workspace_id)
+                .filter(|workspace| {
+                    bounds_map
+                        .get(&workspace.id)
+                        .is_some_and(|bounds| pointer_x > f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5)
+                })
+                .count()
+        };
+        if target == source {
+            return;
+        }
+        let active_id = self.workspace_list[self.active].id;
+        let workspace = self.workspace_list.remove(source);
+        self.workspace_list.insert(target, workspace);
+        self.active = workspace_index(&self.workspace_list, active_id).unwrap_or(0);
         cx.notify();
     }
 

@@ -316,7 +316,7 @@ impl Grove {
         let column_width = (content_width * self.state().col_ratio).clamp(200., content_width - 360.);
         let panel_width = content_width - column_width;
         let ui = &self.settings.ui;
-        let title_width = text_width(window, "Commits", &ui.font_family, ui.font_size, ui.font_weight);
+        let title_width = text_width(window, "COMMIT", &ui.font_family, ui.font_size, ui.font_weight);
         // Header padding, the title, the refresh action, the gaps and the arrow are fixed.
         let gap_count = COMPARE_BOX_COUNT - 1.;
         let fixed = SPACE_2 + title_width + SPACE_6 + COMPARE_ROW_GAP * gap_count + COMPARE_ARROW_WIDTH;
@@ -462,7 +462,7 @@ impl Grove {
         mut body: gpui::Stateful<gpui::Div>,
         data: &WorktreeData,
         filtering: bool,
-        query: &str,
+        pattern: Option<&Result<regex::Regex, regex::Error>>,
         columns: TableColumns,
         numeric_font: &SharedString,
         cx: &mut Context<Self>,
@@ -489,7 +489,11 @@ impl Grove {
         };
         let mut match_count = 0;
         for commit in &range.commit_list {
-            if filtering && !(commit.subject.to_lowercase().contains(query) || commit.author.to_lowercase().contains(query) || commit.oid.to_lowercase().contains(query)) {
+            if filtering
+                && !pattern
+                    .and_then(|result| result.as_ref().ok())
+                    .is_some_and(|re| re.is_match(&commit.subject) || re.is_match(&commit.author) || re.is_match(&commit.oid))
+            {
                 continue;
             }
             // The range is rendered from the loaded history so its graph row and selection match.
@@ -507,22 +511,22 @@ impl Grove {
 
     pub(super) fn commits(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let comparing = self.state().base_ref.is_some();
-        let head = self.chrome("Commits").child(div().flex_1()).child(self.compare_controls(window, cx)).child(self.refresh_button(
-            "refresh-commits",
-            "Refresh worktree history",
-            RefreshTarget::Worktree,
-            cx,
-        ));
+        let head =
+            self.chrome("COMMIT")
+                .child(div().flex_1())
+                .child(self.compare_controls(window, cx))
+                .child(self.refresh_button("refresh-commits", "Refresh worktree history", RefreshTarget::Worktree, cx));
         let mut body = v_flex().id("commit-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.view().commit_scroll);
         let query = self.state().commit_query.clone();
         let filtering = !query.is_empty();
+        let pattern = filtering.then(|| regex::RegexBuilder::new(&query).case_insensitive(true).build());
         let mut body_has_row = false;
         if let Some(data) = &self.view().worktree_data {
             let columns = self.table_columns(window, data);
             // Numeric columns use the fixed-width editor face so they align row to row.
             let numeric_font = self.settings.editor.font_family.clone();
             if comparing {
-                body = self.comparison_rows(body, data, filtering, &query, columns, &numeric_font, cx);
+                body = self.comparison_rows(body, data, filtering, pattern.as_ref(), columns, &numeric_font, cx);
             } else {
                 if !filtering {
                     let (unstaged_additions, unstaged_deletions) = list_totals(&data.unstaged_list);
@@ -532,7 +536,12 @@ impl Grove {
                         .child(self.history_row(HistorySelection::Staged, "STAGED".into(), 1, staged_additions, staged_deletions, columns, &numeric_font, cx));
                 }
                 for (index, commit) in data.commit_list.iter().enumerate() {
-                    if filtering && !(commit.subject.to_lowercase().contains(&query) || commit.author.to_lowercase().contains(&query) || commit.oid.to_lowercase().contains(&query)) {
+                    if filtering
+                        && !pattern
+                            .as_ref()
+                            .and_then(|result| result.as_ref().ok())
+                            .is_some_and(|re| re.is_match(&commit.subject) || re.is_match(&commit.author) || re.is_match(&commit.oid))
+                    {
                         continue;
                     }
                     body_has_row = true;

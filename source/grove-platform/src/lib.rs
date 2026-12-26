@@ -10,7 +10,7 @@ pub use macos::*;
 #[cfg(target_os = "macos")]
 mod process;
 #[cfg(target_os = "macos")]
-pub use process::process_name;
+pub use process::{process_cwd, process_name};
 
 #[cfg(not(target_os = "macos"))]
 compile_error!("Grove currently supports macOS only; implement a native platform module before enabling another target.");

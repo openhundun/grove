@@ -19,6 +19,22 @@ fn cwd_label(root: &Path, cwd: &Path) -> String {
     }
 }
 
+/// Equal leading path components; a shared root alone is not a match.
+fn common_prefix_depth(left: &Path, right: &Path) -> usize {
+    let mut depth = 0;
+    let mut named = false;
+    for (left, right) in left.components().zip(right.components()) {
+        if left != right {
+            break;
+        }
+        if matches!(left, std::path::Component::Normal(_)) {
+            named = true;
+        }
+        depth += 1;
+    }
+    if named { depth } else { 0 }
+}
+
 impl Grove {
     /// A new session always starts at the workspace root; picking a repository in the tree must
     /// not move where `+` opens.
@@ -190,6 +206,55 @@ impl Grove {
         cx.notify();
     }
 
+    fn move_terminal_session(&mut self, from_id: usize, session_id: usize, to_id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from_index) = workspace_index(&self.workspace_list, from_id) else { return };
+        let Some(to_index) = workspace_index(&self.workspace_list, to_id) else { return };
+        if from_index == to_index {
+            return;
+        }
+        let Some(position) = session_index(&self.workspace_list[from_index].session_list, session_id) else {
+            return;
+        };
+        let cwd = self.workspace_list[from_index].session_list[position]
+            .terminal
+            .as_ref()
+            .and_then(|terminal| terminal.read(cx).process_id())
+            .and_then(|pid| grove_platform::process_cwd(pid).ok())
+            .unwrap_or_else(|| self.workspace_list[from_index].session_list[position].launch_cwd.clone());
+        let mut session = self.workspace_list[from_index].session_list.remove(position);
+        session.subscription = None;
+        session.process_task = None;
+        session.rename_subscription = None;
+        session.rename_input = None;
+        session.rename_return_focus = None;
+        let from = &mut self.workspace_list[from_index];
+        if from.state.session == Some(session_id) {
+            from.state.session = from.session_list.get(position).or_else(|| from.session_list.last()).map(|session| session.id);
+        }
+        if from.session_list.is_empty() {
+            from.state.session = None;
+            from.state.dock_mode = DockMode::History;
+        }
+        from.terminal_focus = false;
+        let to = &mut self.workspace_list[to_index];
+        let new_id = to.next_session_id;
+        to.next_session_id = new_id.checked_add(1).expect("terminal identity exhausted");
+        session.id = new_id;
+        session.launch_cwd = cwd;
+        to.session_list.push(session);
+        to.state.session = Some(new_id);
+        to.state.dock_mode = DockMode::Terminal;
+        to.state.dock_visible = true;
+        to.terminal_focus = true;
+        self.active = to_index;
+        self.drag_axis = None;
+        self.tab_drag = None;
+        self.attach_terminal(to_id, new_id, window, cx);
+        window.focus(&self.focus, cx);
+        self.hydrate_terminals(window, cx);
+        cx.notify();
+    }
+
     fn retry_terminal(&mut self, workspace_id: usize, session_id: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open || self.view().id != workspace_id {
             return;
@@ -290,7 +355,7 @@ impl Grove {
         let session = view.state.session.and_then(|id| view.session_list.iter().find(|session| session.id == id));
         // The dock's right side keeps the same chrome as every other panel; its title actions are
         // not decided yet, so the bar is just the title.
-        let head = self.chrome("Terminal").child(div().flex_1());
+        let head = self.chrome("TERMINAL").child(div().flex_1());
         if let Some(terminal) = session.and_then(|session| session.terminal.as_ref()) {
             let show_find = self.find.visible && self.find.target == Some(FindTarget::Terminal);
             let body = div()
@@ -338,7 +403,7 @@ impl Grove {
             .size_full()
             .min_w_0()
             .child(
-                self.chrome("Sessions").child(div().flex_1()).child(
+                self.chrome("TERMINAL").child(div().flex_1()).child(
                     self.icon_button("new-terminal", IconName::Plus, "New terminal session")
                         .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
                 ),
@@ -378,6 +443,42 @@ impl Grove {
                         )
                         .into_any_element()
                 };
+                let cwd = session
+                    .terminal
+                    .as_ref()
+                    .and_then(|terminal| terminal.read(cx).process_id())
+                    .and_then(|pid| grove_platform::process_cwd(pid).ok())
+                    .unwrap_or_else(|| session.launch_cwd.clone());
+                let best_depth = self.workspace_list.iter().map(|workspace| common_prefix_depth(&workspace.root, &cwd)).max().unwrap_or(0);
+                let move_owner = cx.weak_entity();
+                let mut move_item_list: Vec<MenuItem> = self
+                    .workspace_list
+                    .iter()
+                    .filter(|workspace| workspace.id != workspace_id)
+                    .map(|workspace| {
+                        let depth = common_prefix_depth(&workspace.root, &cwd);
+                        let enabled = best_depth > 0 && depth == best_depth;
+                        let name = workspace
+                            .root
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| workspace.root.display().to_string());
+                        let item = MenuItem::new(format!("Move to {name}")).disabled(!enabled);
+                        if !enabled {
+                            return item;
+                        }
+                        let owner = move_owner.clone();
+                        let from_id = workspace_id;
+                        let target_id = workspace.id;
+                        item.on_click(move |window, cx| {
+                            let _ = owner.update(cx, |this, cx| this.move_terminal_session(from_id, session_id, target_id, window, cx));
+                        })
+                    })
+                    .collect();
+                if move_item_list.is_empty() {
+                    move_item_list.push(MenuItem::new("No matching workspace").disabled(true));
+                }
                 let rename = cx.weak_entity();
                 let reset = rename.clone();
                 let close = rename.clone();
@@ -388,6 +489,7 @@ impl Grove {
                     .item(MenuItem::new("Reset automatic title").disabled(!session.has_custom_title()).on_click(move |_, cx| {
                         let _ = reset.update(cx, |this, cx| this.reset_terminal_title(workspace_id, session_id, cx));
                     }))
+                    .group("Move to Workspace", move_item_list)
                     .separator()
                     .item(MenuItem::new("Close").on_click(move |window, cx| {
                         let _ = close.update(cx, |this, cx| this.close_terminal(workspace_id, session_id, window, cx));
@@ -437,6 +539,7 @@ impl Grove {
 
 #[cfg(test)]
 mod tests {
+    use super::common_prefix_depth;
     use super::cwd_label;
     use std::path::Path;
 
@@ -447,5 +550,12 @@ mod tests {
         assert_eq!(cwd_label(root, Path::new("/work/space/atlas")), "atlas");
         assert_eq!(cwd_label(root, Path::new("/work/space/atlas/src")), "atlas/src");
         assert_eq!(cwd_label(root, Path::new("/elsewhere/atlas")), "/elsewhere/atlas");
+    }
+
+    #[test]
+    fn common_prefix_depth_counts_shared_components() {
+        assert_eq!(common_prefix_depth(Path::new("/opt/code/a/src"), Path::new("/opt/code/b")), 3);
+        assert_eq!(common_prefix_depth(Path::new("/tmp/x"), Path::new("/opt/code")), 0);
+        assert_eq!(common_prefix_depth(Path::new("/opt/code/a"), Path::new("/opt/code/a")), 4);
     }
 }

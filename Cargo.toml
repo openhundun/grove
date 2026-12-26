@@ -19,6 +19,7 @@ grove-runtime  = { path = "source/grove-runtime" }
 jiff           = "0.2"
 markdown       = { version = "=1.0.0" }
 notify         = { version = "=9.0.0" }
+regex          = "1"
 rust-embed     = { version = "=8.14.0", features = ["include-exclude", "interpolate-folder-path", "debug-embed"] }
 serde_json     = { version = "=1.0.157" }
 smol           = { version = "=2.0.2" }

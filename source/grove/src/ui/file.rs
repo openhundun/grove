@@ -152,6 +152,14 @@ impl FileTree {
     fn rows<'a>(&'a self, panel: &'a ListPanelState) -> FileTreeRows<'a> {
         FileTreeRows { tree: self, panel, next: 0, match_index: None }
     }
+
+    /// The visible row position of the file with the given original index, when it is shown.
+    pub(super) fn row_position(&self, panel: &ListPanelState, original_index: usize) -> Option<usize> {
+        self.rows(panel).enumerate().find_map(|(position, (_, node))| match node.kind {
+            FileTreeNodeKind::File { original_index: index } if index == original_index => Some(position),
+            _ => None,
+        })
+    }
 }
 
 struct FileTreeRows<'a> {
@@ -219,15 +227,7 @@ impl Grove {
             self.settings.changes_panel.indent_size
         };
         let row_height = typography.row_height().max(ROW);
-        // With no row selected a comparison shows the whole pull request's file list.
-        let all_changes = !is_files && self.state().base_ref.is_some() && matches!(self.state().history, HistorySelection::Comparison);
-        let title = if is_files {
-            "Files"
-        } else if all_changes {
-            "All changes"
-        } else {
-            "Changes"
-        };
+        let (title, panel_name) = if is_files { ("FILE", "Files") } else { ("CHANGE", "Changes") };
         let branch = self
             .view()
             .worktree()
@@ -245,9 +245,9 @@ impl Grove {
                             if is_files { "files-fold-all" } else { "changes-fold-all" },
                             if all_collapsed { IconName::ChevronsUpDown } else { IconName::ChevronsDownUp },
                             if all_collapsed {
-                                format!("Expand every directory in {title}")
+                                format!("Expand every directory in {panel_name}")
                             } else {
-                                format!("Collapse every directory in {title}")
+                                format!("Collapse every directory in {panel_name}")
                             },
                         )
                         .toggled(!all_collapsed)
@@ -258,7 +258,11 @@ impl Grove {
                     self.icon_button(
                         if is_files { "files-layout" } else { "changes-layout" },
                         if tree { IconName::ListTree } else { IconName::List },
-                        format!("{title}: {}; switch to {}", if tree { "path tree" } else { "flat list" }, if tree { "flat list" } else { "path tree" }),
+                        format!(
+                            "{panel_name}: {}; switch to {}",
+                            if tree { "path tree" } else { "flat list" },
+                            if tree { "flat list" } else { "path tree" }
+                        ),
                     )
                     .toggled(tree)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -344,15 +348,15 @@ impl Grove {
                             MenuItem::new("Open in Files").on_click({
                                 let owner = cx.weak_entity();
                                 let path = absolute_path.clone();
-                                move |_, cx| {
-                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), true, cx));
+                                move |window, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), true, window, cx));
                                 }
                             }),
                             MenuItem::new("Open in Changes").on_click({
                                 let owner = cx.weak_entity();
                                 let path = absolute_path.clone();
-                                move |_, cx| {
-                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), false, cx));
+                                move |window, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), false, window, cx));
                                 }
                             }),
                             MenuItem::new("Open in Terminal").on_click({
@@ -450,15 +454,15 @@ impl Grove {
                             MenuItem::new("Open in Files").on_click({
                                 let owner = cx.weak_entity();
                                 let path = absolute_path.clone();
-                                move |_, cx| {
-                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), true, cx));
+                                move |window, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), true, window, cx));
                                 }
                             }),
                             MenuItem::new("Open in Changes").on_click({
                                 let owner = cx.weak_entity();
                                 let path = absolute_path.clone();
-                                move |_, cx| {
-                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), false, cx));
+                                move |window, cx| {
+                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), false, window, cx));
                                 }
                             }),
                             MenuItem::new("Open in Terminal").on_click({
@@ -527,7 +531,7 @@ impl Grove {
                 v_flex()
                     .id("files-list")
                     .role(if tree { Role::Tree } else { Role::ListBox })
-                    .aria_label(title)
+                    .aria_label(panel_name)
                     .tab_group()
                     .flex_1()
                     .min_h_0()
