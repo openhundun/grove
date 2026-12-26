@@ -17,6 +17,10 @@ const MIN_ROW_HEIGHT: f32 = 18.;
 const ROW_PADDING: f32 = 8.;
 /// One commit graph lane, matching Ely's compact lane pitch.
 const GRAPH_LANE_WIDTH: f32 = 16.;
+/// One compact author avatar in the commit table.
+const AVATAR_SIZE: f32 = 14.;
+/// Gap between an author's avatar and name.
+const AVATAR_GAP: f32 = 4.;
 /// A very long author name may not eat the subject column.
 const AUTHOR_MAX_WIDTH: f32 = 160.;
 /// Line-count columns are right-aligned cells of one headerless table.
@@ -50,6 +54,7 @@ impl Grove {
         let mut additions = [unstaged_additions, staged_additions].into_iter().flatten().max().unwrap_or(0);
         let mut deletions = [unstaged_deletions, staged_deletions].into_iter().flatten().max().unwrap_or(0);
         let mut author_width = text_width(window, "UNSTAGED", &typography.font_family, size, weight).max(text_width(window, "STAGED", &typography.font_family, size, weight));
+        let author_text_max = (AUTHOR_MAX_WIDTH - AVATAR_SIZE - AVATAR_GAP).max(0.);
         let mut author_list: Vec<&str> = Vec::new();
         let mut widest_date = "";
         for commit in &data.commit_list {
@@ -57,7 +62,7 @@ impl Grove {
             deletions = deletions.max(commit.deletions.unwrap_or(0));
             if !commit.author.is_empty() && !author_list.contains(&commit.author.as_str()) {
                 author_list.push(commit.author.as_str());
-                author_width = author_width.max(text_width(window, &commit.author, &typography.font_family, size, weight));
+                author_width = author_width.max(text_width(window, &commit.author, &typography.font_family, size, weight).min(author_text_max));
             }
             let date = display_date(&commit.date);
             if date.chars().count() > widest_date.chars().count() {
@@ -71,7 +76,7 @@ impl Grove {
         TableColumns {
             graph: graph_span as f32 * GRAPH_LANE_WIDTH,
             graph_span,
-            author: author_width.min(AUTHOR_MAX_WIDTH),
+            author: (author_width + AVATAR_SIZE + AVATAR_GAP).min(AUTHOR_MAX_WIDTH + AVATAR_SIZE + AVATAR_GAP),
             date: if widest_date.is_empty() {
                 0.
             } else {
@@ -170,14 +175,22 @@ impl Grove {
             .hover(|this| this.bg(rgb(SURFACE)))
             .child(CommitGraph::new(graph, columns.graph_span).width(px(columns.graph)).height(px(row_height)))
             .child(
-                div()
+                h_flex()
                     .w(px(columns.author))
                     .flex_shrink_0()
+                    .items_center()
+                    .gap(px(AVATAR_GAP))
                     .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(rgb(MUTED))
-                    .child(commit.author.clone()),
+                    .child(avatar_box(&commit.author, index))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(rgb(MUTED))
+                            .child(commit.author.clone()),
+                    ),
             )
             .child(
                 div()
@@ -663,6 +676,16 @@ pub(super) fn graph_rows(commit_list: &[grove_core::data::CommitSummary]) -> Vec
 /// The date column reads like a blame date: the day without the clock time.
 fn display_date(date: &str) -> &str {
     date.split_whitespace().next().unwrap_or("")
+}
+
+/// A compact initials avatar for one author, kept inside the commit row height.
+fn avatar_box(name: &str, index: usize) -> AnyElement {
+    div()
+        .size(px(AVATAR_SIZE))
+        .flex_none()
+        .overflow_hidden()
+        .child(Avatar::new(("commit-author-avatar", index), name.to_owned()).size(AvatarSize::Xs))
+        .into_any_element()
 }
 
 /// The shaped width of `text` in one table face, used to size the headerless table's columns.

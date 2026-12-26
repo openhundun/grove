@@ -57,9 +57,9 @@ pub struct CommitSummary {
     pub subject: String,
     pub author: String,
     pub date: String,
-    /// Added lines against the first parent; merge commits have none to report.
+    /// Added lines reported by `git log --shortstat`; merge commits have none to report.
     pub additions: Option<usize>,
-    /// Deleted lines against the first parent; merge commits have none to report.
+    /// Deleted lines reported by `git log --shortstat`; merge commits have none to report.
     pub deletions: Option<usize>,
 }
 
