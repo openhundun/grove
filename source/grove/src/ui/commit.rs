@@ -2,12 +2,21 @@ use super::*;
 use ely_core::forms::Run as MenuRun;
 use ely_core::layout::Scrollbar;
 use ely_core::overlays::Popover;
+use ely_git::CommitGraph;
+use ely_git::Half;
+use ely_git::Stroke;
 use gpui::Axis;
 use gpui::ScrollHandle;
 use gpui_kit::ElementId;
 
 /// The spacer between two table columns; at the commits face it reads as one or two letters.
 const COLUMN_GAP: f32 = 8.;
+/// Dense lists share one minimum row height so commits line up with files and repositories.
+const MIN_ROW_HEIGHT: f32 = 18.;
+/// Horizontal inset shared by every row in the commit list.
+const ROW_PADDING: f32 = 8.;
+/// One commit graph lane, matching Ely's compact lane pitch.
+const GRAPH_LANE_WIDTH: f32 = 16.;
 /// A very long author name may not eat the subject column.
 const AUTHOR_MAX_WIDTH: f32 = 160.;
 /// Line-count columns are right-aligned cells of one headerless table.
@@ -16,12 +25,13 @@ const DELETIONS_COLOR: u32 = 0xcf222e;
 
 /// The column widths of the headerless commit table.
 ///
-/// Every row draws the same grid: the graph lane, the elastic subject, then the author, date and
-/// the two line-count columns. Those trailing columns are as wide as their widest value in the
+/// Every row draws the same grid: the graph lane, the author, the date, then the elastic subject
+/// and the two line-count columns. Trailing columns are as wide as their widest value in the
 /// list, so the table spends no more room than its data needs while every row stays aligned.
 #[derive(Clone, Copy)]
 struct TableColumns {
     graph: f32,
+    graph_span: usize,
     author: f32,
     date: f32,
     additions: f32,
@@ -41,7 +51,7 @@ impl Grove {
         let mut deletions = [unstaged_deletions, staged_deletions].into_iter().flatten().max().unwrap_or(0);
         let mut author_width: f32 = 0.;
         let mut author_list: Vec<&str> = Vec::new();
-        let mut widest_date: &str = "";
+        let mut widest_date = "";
         for commit in &data.commit_list {
             additions = additions.max(commit.additions.unwrap_or(0));
             deletions = deletions.max(commit.deletions.unwrap_or(0));
@@ -49,15 +59,18 @@ impl Grove {
                 author_list.push(commit.author.as_str());
                 author_width = author_width.max(text_width(window, &commit.author, &typography.font_family, size, weight));
             }
-            if commit.date.chars().count() > widest_date.chars().count() {
-                widest_date = &commit.date;
+            let date = display_date(&commit.date);
+            if date.chars().count() > widest_date.chars().count() {
+                widest_date = date;
             }
         }
         // `—` marks the commits Git cannot count; the column still has to fit the sign and digits.
         let additions_width = text_width(window, &format!("+{additions}"), &numeric.font_family, size, weight).max(text_width(window, "—", &numeric.font_family, size, weight));
         let deletions_width = text_width(window, &format!("−{deletions}"), &numeric.font_family, size, weight).max(text_width(window, "—", &numeric.font_family, size, weight));
+        let graph_span = self.view().graph_list.iter().map(|row| row.width).max().unwrap_or(1).max(1);
         TableColumns {
-            graph: (self.view().graph_list.iter().map(|row| row.lane_count).max().unwrap_or(1) as f32 * 12. + 20.).max(36.),
+            graph: graph_span as f32 * GRAPH_LANE_WIDTH,
+            graph_span,
             author: author_width.min(AUTHOR_MAX_WIDTH),
             date: if widest_date.is_empty() {
                 0.
@@ -83,32 +96,36 @@ impl Grove {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let typography = &self.settings.commits;
+        let row_height = typography.row_height().max(MIN_ROW_HEIGHT);
+        let selected = self.state().history == selection;
+        let rail_color = cx.theme().colors.chart[0];
         h_flex()
             .id(("history", index))
-            .h(px(typography.row_height()))
+            .role(Role::ListItem)
+            .aria_selected(selected)
+            .h(px(row_height))
             .flex_shrink_0()
             .items_center()
             .overflow_hidden()
             .refine_style(&typography.style())
             .gap(px(COLUMN_GAP))
-            .pr(px(8.))
-            .border_b_1()
-            .border_color(rgb(0xf1f1f4))
-            .when(self.state().history == selection, |this| this.bg(rgb(SELECT)))
+            .pl(px(ROW_PADDING))
+            .pr(px(ROW_PADDING))
+            .border_l_2()
+            .border_color(rgb(if selected { ACCENT } else { BG }))
+            .when(selected, |this| this.bg(rgb(SELECT)))
             .hover(|this| this.bg(rgb(SURFACE)))
-            .child(history_dot(columns.graph))
+            .cursor_pointer()
+            .child(history_graph(columns.graph, columns.graph_span, row_height, rail_color))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
-            // The author and date slots keep the trailing columns on the commits' grid.
-            .child(div().w(px(columns.author)).flex_shrink_0())
-            .child(div().w(px(columns.date)).flex_shrink_0())
             .child(stat_cell(additions, '+', columns.additions, ADDITIONS_COLOR, numeric_font))
             .child(stat_cell(deletions, '−', columns.deletions, DELETIONS_COLOR, numeric_font))
             .on_click(cx.listener(move |this, _, _, cx| this.select_row(selection, cx)))
     }
 
-    /// One commit row: graph, subject, author and the date column, shared by the workspace history
-    /// and the comparison range so both scopes look the same.
-    fn commit_row(&self, index: usize, columns: TableColumns, numeric_font: SharedString, cx: &mut Context<Self>) -> AnyElement {
+    /// One commit row: graph, author, date, subject and line counts, shared by the workspace
+    /// history and the comparison range so both scopes look the same.
+    fn commit_row(&self, index: usize, columns: TableColumns, numeric_font: SharedString, head_connection: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(commit) = self.view().worktree_data.as_ref().and_then(|data| data.commit_list.get(index)) else {
             return div().into_any_element();
         };
@@ -116,23 +133,31 @@ impl Grove {
             return div().into_any_element();
         };
         let typography = &self.settings.commits;
+        let row_height = typography.row_height().max(MIN_ROW_HEIGHT);
+        let selected = self.state().history == HistorySelection::Commit(index);
+        let mut graph = graph.clone();
+        if head_connection && index == 0 && !graph.strokes.iter().any(|stroke| stroke.half == Half::Top) {
+            let lane = graph.lane;
+            graph.strokes.push(Stroke { from: 0, to: lane, half: Half::Top });
+        }
         h_flex()
             .id(("commit", index))
-            .h(px(typography.row_height()))
+            .role(Role::ListItem)
+            .aria_selected(selected)
+            .h(px(row_height))
             .flex_shrink_0()
             .items_center()
             .overflow_hidden()
             .refine_style(&typography.style())
             .gap(px(COLUMN_GAP))
-            .pr(px(8.))
-            .border_b_1()
-            .border_color(rgb(0xf1f1f4))
+            .pl(px(ROW_PADDING))
+            .pr(px(ROW_PADDING))
+            .border_l_2()
+            .border_color(rgb(if selected { ACCENT } else { BG }))
             .cursor_pointer()
-            .when(self.state().history == HistorySelection::Commit(index), |this| this.bg(rgb(SELECT)))
+            .when(selected, |this| this.bg(rgb(SELECT)))
             .hover(|this| this.bg(rgb(SURFACE)))
-            .child(commit_graph(graph, columns.graph))
-            // The subject yields so the right-hand columns keep one fixed grid.
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(commit.subject.clone()))
+            .child(CommitGraph::new(graph, columns.graph_span).width(px(columns.graph)).height(px(row_height)))
             .child(
                 div()
                     .w(px(columns.author))
@@ -147,10 +172,22 @@ impl Grove {
                 div()
                     .w(px(columns.date))
                     .flex_shrink_0()
+                    .overflow_hidden()
                     .whitespace_nowrap()
+                    .text_ellipsis()
                     .font_family(numeric_font.clone())
                     .text_color(rgb(META))
-                    .child(commit.date.clone()),
+                    .child(display_date(&commit.date).to_owned()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(rgb(FG))
+                    .child(commit.subject.clone()),
             )
             .child(stat_cell(commit.additions, '+', columns.additions, ADDITIONS_COLOR, &numeric_font))
             .child(stat_cell(commit.deletions, '−', columns.deletions, DELETIONS_COLOR, &numeric_font))
@@ -439,7 +476,7 @@ impl Grove {
                 continue;
             };
             match_count += 1;
-            body = body.child(self.commit_row(index, columns, numeric_font.clone(), cx));
+            body = body.child(self.commit_row(index, columns, numeric_font.clone(), !filtering, cx));
         }
         if filtering && match_count == 0 {
             body = body.child(self.notice("No commits match this search"));
@@ -487,7 +524,7 @@ impl Grove {
                         continue;
                     }
                     body_has_row = true;
-                    body = body.child(self.commit_row(index, columns, numeric_font.clone(), cx));
+                    body = body.child(self.commit_row(index, columns, numeric_font.clone(), !filtering, cx));
                 }
                 if data.commit_list.is_empty() {
                     body = body.child(self.notice("No commits on this worktree (unborn HEAD)"));
@@ -624,6 +661,17 @@ fn compare_box(label: impl Into<SharedString>, chevron: bool, muted: bool, width
         .when(chevron, |this| this.child(icon_view(IconName::ChevronDown, 12., MUTED)))
 }
 
+/// The graph lanes for one worktree's loaded commit list, from Ely's shared lane algorithm.
+pub(super) fn graph_rows(commit_list: &[grove_core::data::CommitSummary]) -> Vec<ely_git::GraphRow> {
+    let parent_list: Vec<Vec<&str>> = commit_list.iter().map(|commit| commit.parent_list.iter().map(String::as_str).collect()).collect();
+    ely_git::lanes(commit_list.iter().zip(&parent_list).map(|(commit, parents)| (commit.oid.as_str(), parents.as_slice())))
+}
+
+/// The date column reads like a blame date: the day without the clock time.
+fn display_date(date: &str) -> &str {
+    date.split_whitespace().next().unwrap_or("")
+}
+
 /// The shaped width of `text` in one table face, used to size the headerless table's columns.
 fn text_width(window: &Window, text: &str, font_family: &SharedString, font_size: f32, font_weight: u16) -> f32 {
     let font = Font { family: font_family.clone(), weight: FontWeight(font_weight as f32), ..Font::default() };
@@ -665,24 +713,33 @@ fn list_totals(file_list: &[FileChange]) -> (Option<usize>, Option<usize>) {
     (additions, deletions)
 }
 
-/// The graph lane of an uncommitted row: a hollow accent ring, the way a merge commit is drawn,
-/// because these rows are not commits of their own.
-fn history_dot(width: f32) -> AnyElement {
+/// The graph lane of an uncommitted row: a continuous rail ending in a hollow node.
+fn history_graph(width: f32, span: usize, height: f32, color: gpui::Hsla) -> AnyElement {
+    let span = span.max(1);
     div()
-        .w(px(width.max(36.)))
-        .h_full()
+        .w(px(width))
+        .h(px(height))
         .flex_shrink_0()
         .child(
             canvas(
                 |_, _, _| (),
-                |bounds, _, window, _| {
-                    let center = point(bounds.origin.x + px(18.), bounds.origin.y + bounds.size.height / 2.);
+                move |bounds, _, window, _| {
+                    let lane = bounds.size.width / span as f32;
+                    let x = bounds.origin.x + lane / 2.;
+                    let mid = bounds.origin.y + bounds.size.height / 2.;
+                    let dot = lane * 0.45;
+                    let mut path = PathBuilder::stroke(px(1.5));
+                    path.move_to(point(x, bounds.origin.y));
+                    path.line_to(point(x, bounds.bottom()));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color.opacity(0.45));
+                    }
                     window.paint_quad(quad(
-                        Bounds::new(center - point(px(3.), px(3.)), size(px(6.), px(6.))),
-                        px(3.),
+                        Bounds::new(point(x - dot / 2., mid - dot / 2.), size(dot, dot)),
+                        dot / 2.,
                         rgb(BG),
                         px(1.5),
-                        rgb(ACCENT),
+                        color,
                         BorderStyle::Solid,
                     ));
                 },
@@ -690,45 +747,4 @@ fn history_dot(width: f32) -> AnyElement {
             .size_full(),
         )
         .into_any_element()
-}
-
-fn commit_graph(row: &grove_core::commit_graph::GraphRow, width: f32) -> impl IntoElement {
-    let lane = row.lane;
-    let incoming = row.incoming;
-    let pass_list = row.pass_list.clone();
-    let parent_lane_list = row.parent_lane_list.clone();
-    div().w(px(width.max(36.))).h_full().flex_shrink_0().child(
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                let x = |lane: usize| bounds.origin.x + px(18. + lane as f32 * 12.);
-                let mid = bounds.origin.y + bounds.size.height / 2.;
-                let mut path = PathBuilder::stroke(px(1.3));
-                for (before, after) in &pass_list {
-                    path.move_to(point(x(*before), bounds.origin.y));
-                    path.cubic_bezier_to(point(x(*after), bounds.bottom()), point(x(*before), mid), point(x(*after), mid));
-                }
-                if incoming {
-                    path.move_to(point(x(lane), bounds.origin.y));
-                    path.line_to(point(x(lane), mid));
-                }
-                for parent in &parent_lane_list {
-                    path.move_to(point(x(lane), mid));
-                    path.cubic_bezier_to(point(x(*parent), bounds.bottom()), point(x(lane), mid + px(5.)), point(x(*parent), bounds.bottom() - px(5.)));
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, rgb(0xc7c7cc));
-                }
-                window.paint_quad(quad(
-                    Bounds::new(point(x(lane) - px(3.), mid - px(3.)), size(px(6.), px(6.))),
-                    px(3.),
-                    rgb(if parent_lane_list.len() > 1 { BG } else { ACCENT }),
-                    px(if parent_lane_list.len() > 1 { 1.5 } else { 0. }),
-                    rgb(ACCENT),
-                    BorderStyle::Solid,
-                ));
-            },
-        )
-        .size_full(),
-    )
 }

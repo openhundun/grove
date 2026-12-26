@@ -142,7 +142,7 @@ struct WorkspaceView {
     state: WorkspaceState,
     snapshot: Option<WorkspaceSnapshot>,
     worktree_data: Option<WorktreeData>,
-    graph_list: Vec<grove_core::commit_graph::GraphRow>,
+    graph_list: Vec<ely_git::GraphRow>,
     history_data: Option<HistoryData>,
     /// The last read comparison range, kept while its commits are browsed so the list survives.
     compare_range: Option<CompareRange>,
@@ -913,8 +913,9 @@ impl Grove {
                         view.file_key = None;
                     }
                 }
+                let graph_list = commit::graph_rows(&data.commit_list);
                 view.worktree_data = Some(data);
-                view.graph_list = grove_core::commit_graph::project(&view.worktree_data.as_ref().unwrap().commit_list);
+                view.graph_list = graph_list;
                 self.load_history(index, cx);
             }
             ReadResult::History(data) => {
