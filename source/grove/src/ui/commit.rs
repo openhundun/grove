@@ -13,6 +13,10 @@ use gpui_kit::ElementId;
 const COLUMN_GAP: f32 = 8.;
 /// Dense lists share one minimum row height so commits line up with files and repositories.
 const MIN_ROW_HEIGHT: f32 = 18.;
+/// Commit text keeps enough leading that glyph descenders are not clipped by ellipsis cells.
+const MIN_LINE_HEIGHT: f32 = 1.25;
+/// Extra room for the fixed worktree labels so text shaping cannot trigger an ellipsis.
+const LABEL_SLACK: f32 = 4.;
 /// Horizontal inset shared by every row in the commit list.
 const ROW_PADDING: f32 = 8.;
 /// One commit graph lane, matching Ely's compact lane pitch.
@@ -53,7 +57,8 @@ impl Grove {
         let (staged_additions, staged_deletions) = list_totals(&data.staged_list);
         let mut additions = [unstaged_additions, staged_additions].into_iter().flatten().max().unwrap_or(0);
         let mut deletions = [unstaged_deletions, staged_deletions].into_iter().flatten().max().unwrap_or(0);
-        let mut author_width = text_width(window, "UNSTAGED", &typography.font_family, size, weight).max(text_width(window, "STAGED", &typography.font_family, size, weight));
+        let label_width = text_width(window, "UNSTAGED", &typography.font_family, size, weight).max(text_width(window, "STAGED", &typography.font_family, size, weight)) + LABEL_SLACK;
+        let mut author_width = label_width;
         let author_text_max = (AUTHOR_MAX_WIDTH - AVATAR_SIZE - AVATAR_GAP).max(0.);
         let mut author_list: Vec<&str> = Vec::new();
         let mut widest_date = "";
@@ -100,7 +105,8 @@ impl Grove {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let typography = &self.settings.commits;
-        let row_height = typography.row_height().max(MIN_ROW_HEIGHT);
+        let line_height = typography.line_height.max(MIN_LINE_HEIGHT);
+        let row_height = (typography.font_size * line_height).max(MIN_ROW_HEIGHT - 2.).max(14.) + 2.;
         let selected = self.state().history == selection;
         let rail_color = cx.theme().colors.chart[0];
         h_flex()
@@ -112,6 +118,7 @@ impl Grove {
             .items_center()
             .overflow_hidden()
             .refine_style(&typography.style())
+            .line_height(relative(line_height))
             .gap(px(COLUMN_GAP))
             .pl(px(ROW_PADDING))
             .pr(px(ROW_PADDING))
@@ -129,7 +136,7 @@ impl Grove {
                     .gap(px(AVATAR_GAP))
                     .overflow_hidden()
                     .child(div().size(px(AVATAR_SIZE)).flex_none())
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(MUTED)).child(label)),
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_color(rgb(MUTED)).child(label)),
             )
             .child(div().w(px(columns.date)).flex_shrink_0())
             .child(div().flex_1().min_w_0())
@@ -148,7 +155,8 @@ impl Grove {
             return div().into_any_element();
         };
         let typography = &self.settings.commits;
-        let row_height = typography.row_height().max(MIN_ROW_HEIGHT);
+        let line_height = typography.line_height.max(MIN_LINE_HEIGHT);
+        let row_height = (typography.font_size * line_height).max(MIN_ROW_HEIGHT - 2.).max(14.) + 2.;
         let selected = self.state().history == HistorySelection::Commit(index);
         let mut graph = graph.clone();
         if head_connection && index == 0 && !graph.strokes.iter().any(|stroke| stroke.half == Half::Top) {
@@ -164,6 +172,7 @@ impl Grove {
             .items_center()
             .overflow_hidden()
             .refine_style(&typography.style())
+            .line_height(relative(line_height))
             .gap(px(COLUMN_GAP))
             .pl(px(ROW_PADDING))
             .pr(px(ROW_PADDING))
