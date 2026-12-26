@@ -19,20 +19,13 @@ fn cwd_label(root: &Path, cwd: &Path) -> String {
     }
 }
 
-/// Equal leading path components; a shared root alone is not a match.
-fn common_prefix_depth(left: &Path, right: &Path) -> usize {
-    let mut depth = 0;
-    let mut named = false;
-    for (left, right) in left.components().zip(right.components()) {
-        if left != right {
-            break;
-        }
-        if matches!(left, std::path::Component::Normal(_)) {
-            named = true;
-        }
-        depth += 1;
+/// A workspace claims a session only when its root is an ancestor of the live cwd; deeper roots win.
+fn workspace_root_depth(root: &Path, cwd: &Path) -> Option<usize> {
+    let has_name = root.components().any(|component| matches!(component, std::path::Component::Normal(_)));
+    if !has_name {
+        return None;
     }
-    if named { depth } else { 0 }
+    cwd.strip_prefix(root).ok().map(|_| root.components().count())
 }
 
 impl Grove {
@@ -449,35 +442,19 @@ impl Grove {
                     .and_then(|terminal| terminal.read(cx).process_id())
                     .and_then(|pid| grove_platform::process_cwd(pid).ok())
                     .unwrap_or_else(|| session.launch_cwd.clone());
-                let best_depth = self.workspace_list.iter().map(|workspace| common_prefix_depth(&workspace.root, &cwd)).max().unwrap_or(0);
-                let move_owner = cx.weak_entity();
-                let mut move_item_list: Vec<MenuItem> = self
+                let target_id = self
                     .workspace_list
                     .iter()
-                    .filter(|workspace| workspace.id != workspace_id)
-                    .map(|workspace| {
-                        let depth = common_prefix_depth(&workspace.root, &cwd);
-                        let enabled = best_depth > 0 && depth == best_depth;
-                        let name = workspace
-                            .root
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .filter(|name| !name.is_empty())
-                            .unwrap_or_else(|| workspace.root.display().to_string());
-                        let item = MenuItem::new(format!("Move to {name}")).disabled(!enabled);
-                        if !enabled {
-                            return item;
-                        }
-                        let owner = move_owner.clone();
-                        let from_id = workspace_id;
-                        let target_id = workspace.id;
-                        item.on_click(move |window, cx| {
-                            let _ = owner.update(cx, |this, cx| this.move_terminal_session(from_id, session_id, target_id, window, cx));
-                        })
-                    })
-                    .collect();
-                if move_item_list.is_empty() {
-                    move_item_list.push(MenuItem::new("No matching workspace").disabled(true));
+                    .filter_map(|workspace| workspace_root_depth(&workspace.root, &cwd).map(|depth| (depth, workspace.id)))
+                    .max_by_key(|(depth, _)| *depth)
+                    .map(|(_, id)| id)
+                    .filter(|id| *id != workspace_id);
+                let move_owner = cx.weak_entity();
+                let mut move_item = MenuItem::new("Move to Workspace").disabled(target_id.is_none());
+                if let Some(target_id) = target_id {
+                    move_item = move_item.on_click(move |window, cx| {
+                        let _ = move_owner.update(cx, |this, cx| this.move_terminal_session(workspace_id, session_id, target_id, window, cx));
+                    });
                 }
                 let rename = cx.weak_entity();
                 let reset = rename.clone();
@@ -489,7 +466,7 @@ impl Grove {
                     .item(MenuItem::new("Reset automatic title").disabled(!session.has_custom_title()).on_click(move |_, cx| {
                         let _ = reset.update(cx, |this, cx| this.reset_terminal_title(workspace_id, session_id, cx));
                     }))
-                    .group("Move to Workspace", move_item_list)
+                    .item(move_item)
                     .separator()
                     .item(MenuItem::new("Close").on_click(move |window, cx| {
                         let _ = close.update(cx, |this, cx| this.close_terminal(workspace_id, session_id, window, cx));
@@ -539,8 +516,8 @@ impl Grove {
 
 #[cfg(test)]
 mod tests {
-    use super::common_prefix_depth;
     use super::cwd_label;
+    use super::workspace_root_depth;
     use std::path::Path;
 
     #[test]
@@ -553,9 +530,12 @@ mod tests {
     }
 
     #[test]
-    fn common_prefix_depth_counts_shared_components() {
-        assert_eq!(common_prefix_depth(Path::new("/opt/code/a/src"), Path::new("/opt/code/b")), 3);
-        assert_eq!(common_prefix_depth(Path::new("/tmp/x"), Path::new("/opt/code")), 0);
-        assert_eq!(common_prefix_depth(Path::new("/opt/code/a"), Path::new("/opt/code/a")), 4);
+    fn workspace_root_depth_matches_ancestor_roots_only() {
+        let cwd = Path::new("/opt/code/opensource-workspace/.agents");
+        assert_eq!(workspace_root_depth(Path::new("/opt/code/opensource-workspace"), cwd), Some(4));
+        assert_eq!(workspace_root_depth(Path::new("/opt/code/opensource-workspace/.agents"), cwd), Some(5));
+        assert_eq!(workspace_root_depth(Path::new("/opt/code/opensource-workspace/.agents/__worktree__/winc-history-check"), cwd), None);
+        assert_eq!(workspace_root_depth(Path::new("/tmp/x"), cwd), None);
+        assert_eq!(workspace_root_depth(Path::new("/"), cwd), None);
     }
 }
