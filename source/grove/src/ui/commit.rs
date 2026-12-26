@@ -64,9 +64,8 @@ impl Grove {
                 author_list.push(commit.author.as_str());
                 author_width = author_width.max(text_width(window, &commit.author, &typography.font_family, size, weight).min(author_text_max));
             }
-            let date = display_date(&commit.date);
-            if date.chars().count() > widest_date.chars().count() {
-                widest_date = date;
+            if commit.date.chars().count() > widest_date.chars().count() {
+                widest_date = &commit.date;
             }
         }
         // `—` marks the commits Git cannot count; the column still has to fit the sign and digits.
@@ -123,14 +122,14 @@ impl Grove {
             .cursor_pointer()
             .child(history_graph(columns.graph, columns.graph_span, row_height, rail_color))
             .child(
-                div()
+                h_flex()
                     .w(px(columns.author))
                     .flex_shrink_0()
+                    .items_center()
+                    .gap(px(AVATAR_GAP))
                     .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(rgb(MUTED))
-                    .child(label),
+                    .child(div().size(px(AVATAR_SIZE)).flex_none())
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(MUTED)).child(label)),
             )
             .child(div().w(px(columns.date)).flex_shrink_0())
             .child(div().flex_1().min_w_0())
@@ -201,7 +200,7 @@ impl Grove {
                     .text_ellipsis()
                     .font_family(numeric_font.clone())
                     .text_color(rgb(META))
-                    .child(display_date(&commit.date).to_owned()),
+                    .child(commit.date.clone()),
             )
             .child(
                 div()
@@ -673,16 +672,14 @@ pub(super) fn graph_rows(commit_list: &[grove_core::data::CommitSummary]) -> Vec
     ely_git::lanes(commit_list.iter().zip(&parent_list).map(|(commit, parents)| (commit.oid.as_str(), parents.as_slice())))
 }
 
-/// The date column reads like a blame date: the day without the clock time.
-fn display_date(date: &str) -> &str {
-    date.split_whitespace().next().unwrap_or("")
-}
-
 /// A compact initials avatar for one author, kept inside the commit row height.
 fn avatar_box(name: &str, index: usize) -> AnyElement {
     div()
         .size(px(AVATAR_SIZE))
         .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
         .overflow_hidden()
         .child(Avatar::new(("commit-author-avatar", index), name.to_owned()).size(AvatarSize::Xs))
         .into_any_element()
