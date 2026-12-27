@@ -1,6 +1,7 @@
 //! Tree roots and worktrees share control columns; nesting offsets the entire child node.
 
 use super::*;
+use crate::workspace_state::ListPanelState;
 use ely_core::menus::ContextMenu;
 use ely_core::menus::MenuItem;
 use std::path::Path;
@@ -10,6 +11,11 @@ const AHEAD_COLOR: u32 = 0x1a7f37;
 const BEHIND_COLOR: u32 = 0xb42318;
 /// Uncommitted working-tree content: a warning, not an error.
 const DIRTY_COLOR: u32 = 0xb45309;
+
+fn matches_repository_path(panel: &ListPanelState, workspace_root: &Path, path: &Path) -> bool {
+    let relative = path.strip_prefix(workspace_root).unwrap_or(path);
+    panel.matches_query(relative.to_string_lossy().as_ref())
+}
 
 fn worktree_track(worktree: &WorktreeSnapshot) -> (Option<usize>, Option<usize>) {
     (worktree.ahead.filter(|ahead| *ahead > 0), worktree.behind.filter(|behind| *behind > 0))
@@ -111,12 +117,12 @@ impl Grove {
         }
         if let Some(snapshot) = &self.view().snapshot {
             for (repo_index, repo) in snapshot.repository_list.iter().enumerate() {
-                let repo_matches = panel.matches_query(&repo.name) || panel.matches_query(repo.path.to_string_lossy().as_ref());
+                let repo_matches = panel.matches_query(&repo.name) || matches_repository_path(panel, &workspace_root, &repo.path);
                 if !repo_matches
                     && !repo
                         .worktree_list
                         .iter()
-                        .any(|worktree| panel.matches_query(worktree.path.to_string_lossy().as_ref()) || panel.matches_query(&worktree.label()))
+                        .any(|worktree| matches_repository_path(panel, &workspace_root, &worktree.path) || panel.matches_query(&worktree.label()))
                 {
                     continue;
                 }
@@ -124,7 +130,7 @@ impl Grove {
                     .worktree_list
                     .iter()
                     .enumerate()
-                    .filter(|(_, worktree)| repo_matches || panel.matches_query(worktree.path.to_string_lossy().as_ref()) || panel.matches_query(&worktree.label()))
+                    .filter(|(_, worktree)| repo_matches || matches_repository_path(panel, &workspace_root, &worktree.path) || panel.matches_query(&worktree.label()))
                     .collect();
                 let ahead_sum: usize = repo.worktree_list.iter().filter_map(|worktree| worktree.ahead).sum();
                 let unknown_count = repo.worktree_list.iter().filter(|worktree| worktree_unpushed_unknown(worktree)).count();
@@ -374,5 +380,27 @@ impl Grove {
         let collapsed = collapsed.unwrap_or_else(|| !panel.is_collapsed(scope, &repo.common_dir));
         panel.set_collapsed(scope, &repo.common_dir, collapsed);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_repository_path;
+    use crate::workspace_state::ListPanelState;
+    use std::path::Path;
+
+    #[test]
+    fn repository_search_matches_relative_paths_not_workspace_prefix() {
+        let mut panel = ListPanelState::new(true, true);
+        panel.query = "(ruijie-workspace|classify-audit)".into();
+        let root = Path::new("/opt/code/ruijie-workspace");
+        assert!(matches_repository_path(
+            &panel,
+            root,
+            Path::new("/opt/code/ruijie-workspace/.agents/__worktree__/feature-classify-audit")
+        ));
+        assert!(!matches_repository_path(&panel, root, Path::new("/opt/code/ruijie-workspace/.agents/__worktree__/other-branch")));
+        assert!(!matches_repository_path(&panel, root, root));
+        assert!(panel.matches_query("ruijie-workspace"));
     }
 }
