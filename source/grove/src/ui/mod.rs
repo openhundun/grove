@@ -610,6 +610,7 @@ impl Grove {
         };
         panel.tree = tree;
         preference.view_mode = if tree { PanelViewMode::Tree } else { PanelViewMode::Flat };
+        self.reveal_initial_tree(workspace, cx);
         self.persist_settings(cx);
     }
 
@@ -1193,6 +1194,7 @@ impl Grove {
                 } else {
                     self.load_history(index, cx);
                 }
+                self.reveal_initial_tree(index, cx);
             }
             ReadResult::History(data) => {
                 if !self.apply_history_data(index, data, cx) {
@@ -1238,6 +1240,31 @@ impl Grove {
         cx.notify();
     }
 
+    /// Auto-reveals the selected file, or the first file, once for the active tree panel of a worktree.
+    fn reveal_initial_tree(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(view) = self.workspace_list.get_mut(index) else {
+            return;
+        };
+        let mode = view.state.mode;
+        let selected = match mode {
+            Mode::Files => view.selected_fs_file.clone(),
+            Mode::Changes => {
+                if matches!(view.state.file, FileSelection::Message) {
+                    None
+                } else {
+                    view.selected_file.clone()
+                }
+            }
+        };
+        let revealed = match mode {
+            Mode::Files => view.files_tree.reveal_initial(selected.as_deref(), &mut view.state.files_panel),
+            Mode::Changes => view.changes_tree.reveal_initial(selected.as_deref(), &mut view.state.changes_panel),
+        };
+        if revealed {
+            cx.notify();
+        }
+    }
+
     /// Applies history data to the workspace; returns whether it matched the current selection.
     fn apply_history_data(&mut self, index: usize, data: HistoryData, cx: &mut Context<Self>) -> bool {
         let view = &mut self.workspace_list[index];
@@ -1268,6 +1295,7 @@ impl Grove {
         view.changes_tree = file::FileTree::from_paths(worktree, data.file_list.iter().map(|file| file.path.as_path()));
         view.history_data = Some(data);
         self.load_file(index, cx);
+        self.reveal_initial_tree(index, cx);
         true
     }
 
@@ -1357,6 +1385,7 @@ impl Grove {
         self.state_mut().set_mode(mode);
         self.workspace_list[self.active].terminal_focus = false;
         self.load_file(self.active, cx);
+        self.reveal_initial_tree(self.active, cx);
         cx.notify();
     }
 
@@ -1544,6 +1573,8 @@ impl Grove {
                     return;
                 };
                 let query = input.read(cx).text().trim().to_string();
+                let is_files_or_changes = matches!(panel, SearchPanel::Changes | SearchPanel::Files);
+                let query_empty = query.is_empty();
                 let state = &mut this.workspace_list[index].state;
                 let panel = match panel {
                     SearchPanel::Repositories => &mut state.repository_panel,
@@ -1557,6 +1588,9 @@ impl Grove {
                     }
                 };
                 panel.query = query;
+                if query_empty && is_files_or_changes {
+                    this.reveal_initial_tree(index, cx);
+                }
                 cx.notify();
             });
             let view = &mut self.workspace_list[self.active];

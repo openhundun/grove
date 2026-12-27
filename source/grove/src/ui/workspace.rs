@@ -166,6 +166,7 @@ impl Grove {
         window.focus(&self.focus, cx);
         cx.notify();
         self.refresh_on_activation(cx);
+        self.reveal_initial_tree(self.active, cx);
     }
 
     /// Reorders workspace tabs under a live tab drag, keeping the active tab identity selected.

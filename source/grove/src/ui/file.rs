@@ -129,6 +129,29 @@ impl FileTree {
         }
     }
 
+    /// Reveals the selected file, or the first file in tree order, once for a worktree and panel.
+    pub(super) fn reveal_initial(&self, selected: Option<&Path>, panel: &mut ListPanelState) -> bool {
+        if !panel.tree || !panel.query.is_empty() {
+            return false;
+        }
+        let target = selected
+            .and_then(|path| {
+                self.node_list
+                    .iter()
+                    .find(|node| matches!(node.kind, FileTreeNodeKind::File { .. }) && node.path.as_path() == path)
+                    .map(|node| node.path.as_path())
+            })
+            .or_else(|| self.node_list.iter().find(|node| matches!(node.kind, FileTreeNodeKind::File { .. })).map(|node| node.path.as_path()));
+        let Some(target) = target else {
+            return false;
+        };
+        if !panel.claim_auto_reveal(&self.scope) {
+            return false;
+        }
+        self.reveal_file(target, panel);
+        true
+    }
+
     /// Whether every visible directory row is folded; hidden descendants keep their own state
     /// without confusing the toolbar's expand/collapse icon.
     pub(super) fn all_collapsed(&self, panel: &ListPanelState) -> bool {
@@ -836,5 +859,68 @@ mod tests {
         assert_eq!(visible_path_list(&tree, &state.files_panel), [PathBuf::from("src")]);
         assert_eq!(state.fs_file, 0);
         assert_eq!(state.file, FileSelection::File(1));
+    }
+
+    #[test]
+    fn initial_tree_reveal_opens_only_target_ancestors_and_remembers_scope() {
+        let tree = FileTree::from_paths(Path::new(WORKTREE), ["src/deep/selected.rs", "src/other.rs", "zz/last.rs", "README.md"].into_iter().map(Path::new));
+        let mut panel = ListPanelState::new(true, false);
+        assert!(tree.reveal_initial(None, &mut panel));
+        assert_eq!(
+            visible_path_list(&tree, &panel),
+            [
+                PathBuf::from("src"),
+                PathBuf::from("src/deep"),
+                PathBuf::from("src/deep/selected.rs"),
+                PathBuf::from("src/other.rs"),
+                PathBuf::from("zz"),
+                PathBuf::from("README.md")
+            ]
+        );
+        assert!(panel.is_collapsed(&tree.scope, Path::new("zz")));
+        panel.set_collapsed(&tree.scope, Path::new("src"), true);
+        assert!(!tree.reveal_initial(Some(Path::new("src/deep/selected.rs")), &mut panel));
+        assert_eq!(visible_path_list(&tree, &panel), [PathBuf::from("src"), PathBuf::from("zz"), PathBuf::from("README.md")]);
+    }
+
+    #[test]
+    fn initial_tree_reveal_prefers_selected_file_and_waits_for_tree_and_empty_search() {
+        let tree = FileTree::from_paths(Path::new(WORKTREE), ["src/deep/selected.rs", "src/other.rs", "zz/last.rs"].into_iter().map(Path::new));
+        let mut panel = ListPanelState::new(false, false);
+        assert!(!tree.reveal_initial(Some(Path::new("src/other.rs")), &mut panel));
+        panel.tree = true;
+        panel.query = "needle".into();
+        assert!(!tree.reveal_initial(Some(Path::new("src/other.rs")), &mut panel));
+        panel.query.clear();
+        assert!(tree.reveal_initial(Some(Path::new("src/other.rs")), &mut panel));
+        assert_eq!(
+            visible_path_list(&tree, &panel),
+            [PathBuf::from("src"), PathBuf::from("src/deep"), PathBuf::from("src/other.rs"), PathBuf::from("zz")]
+        );
+        assert!(panel.is_collapsed(&tree.scope, Path::new("src/deep")));
+        assert!(!panel.is_collapsed(&tree.scope, Path::new("src")));
+    }
+
+    #[test]
+    fn initial_tree_reveal_falls_back_to_first_file_without_claiming_an_empty_tree() {
+        let tree = FileTree::from_paths(Path::new(WORKTREE), ["src/deep/selected.rs", "src/other.rs", "zz/last.rs"].into_iter().map(Path::new));
+        let mut panel = ListPanelState::new(true, false);
+        assert!(tree.reveal_initial(Some(Path::new("missing.rs")), &mut panel));
+        assert_eq!(
+            visible_path_list(&tree, &panel),
+            [
+                PathBuf::from("src"),
+                PathBuf::from("src/deep"),
+                PathBuf::from("src/deep/selected.rs"),
+                PathBuf::from("src/other.rs"),
+                PathBuf::from("zz")
+            ]
+        );
+        let empty = FileTree::from_paths(Path::new(WORKTREE), std::iter::empty::<&Path>());
+        let mut fresh = ListPanelState::new(true, false);
+        assert!(!empty.reveal_initial(None, &mut fresh));
+        let nonempty = FileTree::from_paths(Path::new(WORKTREE), ["only.rs"].into_iter().map(Path::new));
+        assert!(nonempty.reveal_initial(None, &mut fresh));
+        assert_eq!(visible_path_list(&nonempty, &fresh), [PathBuf::from("only.rs")]);
     }
 }

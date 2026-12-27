@@ -48,6 +48,8 @@ pub struct ListPanelState {
     default_collapsed: bool,
     /// Scope is the absolute worktree path; relative directory overrides survive refreshes.
     path_override_map: HashMap<PathBuf, HashSet<PathBuf>>,
+    /// Scopes whose first tree display already revealed the selected or first file.
+    auto_revealed_scope_set: HashSet<PathBuf>,
 }
 impl ListPanelState {
     pub fn new(tree: bool, default_expanded: bool) -> Self {
@@ -57,6 +59,7 @@ impl ListPanelState {
             query_cache: std::cell::RefCell::new(None),
             default_collapsed: !default_expanded,
             path_override_map: HashMap::new(),
+            auto_revealed_scope_set: HashSet::new(),
         }
     }
 
@@ -78,6 +81,10 @@ impl ListPanelState {
         }
         let overridden = self.path_override_map.get(scope).is_some_and(|path_set| path_set.contains(path));
         if overridden { !self.default_collapsed } else { self.default_collapsed }
+    }
+
+    pub(crate) fn claim_auto_reveal(&mut self, scope: &Path) -> bool {
+        self.auto_revealed_scope_set.insert(scope.to_owned())
     }
 
     pub fn set_collapsed(&mut self, scope: &Path, path: &Path, collapsed: bool) {
