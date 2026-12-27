@@ -4,3 +4,4 @@ mod fetch;
 mod fs;
 mod git;
 pub use fetch::fetch_all;
+pub use git::ignored_directories;

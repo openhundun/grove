@@ -65,7 +65,14 @@ impl RenderOnce for MarkdownPreview {
         if stale {
             let next_source = source.clone();
             let next_base = base.clone();
+            let old_images = cache.read(cx).images.clone();
             cache.update(cx, |cache, cx| *cache = MarkdownCache::new(next_source, next_base, cx));
+            let new_images = cache.read(cx).images.clone();
+            for old in old_images.values() {
+                if !new_images.values().any(|current| current.id() == old.id()) {
+                    ImageSource::Image(old.clone()).remove_asset(cx);
+                }
+            }
         }
         let (prepared, images, highlighter) = {
             let cached = cache.read(cx);

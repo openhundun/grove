@@ -175,6 +175,8 @@ struct WorkspaceView {
     terminal_focus: bool,
     /// Native recursive watch of this workspace root; dropping the task stops it.
     _watch_task: Option<Task<()>>,
+    /// Shared with the running watcher to skip Git-ignored directories.
+    watch_ignored: Option<fs_watch::IgnoreFilter>,
     /// Whether the watcher is running; without it, activation refreshes act as the fallback.
     watching: bool,
     /// A batch arrived while a read was in flight and still needs one refresh.
@@ -222,6 +224,7 @@ impl WorkspaceView {
             next_session_id: 0,
             terminal_focus: false,
             _watch_task: None,
+            watch_ignored: None,
             watching: false,
             watch_dirty: false,
             repository_dirty: false,
@@ -262,6 +265,24 @@ fn gpui_image_format(format: grove_core::data::ImageFormat) -> gpui_kit::ImageFo
         grove_core::data::ImageFormat::Tiff => gpui_kit::ImageFormat::Tiff,
         grove_core::data::ImageFormat::Ico => gpui_kit::ImageFormat::Ico,
         grove_core::data::ImageFormat::Pnm => gpui_kit::ImageFormat::Pnm,
+    }
+}
+
+fn release_image_source(image_source: Option<gpui_kit::ImageSource>, cx: &mut App) {
+    if let Some(image_source) = image_source {
+        image_source.remove_asset(cx);
+    }
+}
+
+fn remove_file_view(file_map: &mut HashMap<FileKey, FileView>, key: &FileKey, cx: &mut App) {
+    if let Some(file) = file_map.remove(key) {
+        release_image_source(file.image_source, cx);
+    }
+}
+
+fn clear_file_views(file_map: &mut HashMap<FileKey, FileView>, cx: &mut App) {
+    for (_, file) in file_map.drain() {
+        release_image_source(file.image_source, cx);
     }
 }
 /// Compares a Git path entry with a relative path regardless of separator spelling.
@@ -687,7 +708,7 @@ impl Grove {
             }
             RefreshTarget::Worktree => {
                 let view = &mut self.workspace_list[index];
-                view.file_map.clear();
+                clear_file_views(&mut view.file_map, cx);
                 view.message_editor = None;
                 if let Some(path) = view.selected_worktree.clone() {
                     let root = view.root.clone();
@@ -699,14 +720,21 @@ impl Grove {
             RefreshTarget::History => {
                 let view = &mut self.workspace_list[index];
                 let revision = view.revision();
-                view.file_map.retain(|(key, _), _| key != &revision);
+                view.file_map.retain(|(key, _), file| {
+                    if key == &revision {
+                        release_image_source(file.image_source.take(), cx);
+                        false
+                    } else {
+                        true
+                    }
+                });
                 view.message_editor = None;
                 self.load_history(index, cx);
             }
             RefreshTarget::File => {
                 let view = &mut self.workspace_list[index];
                 if let Some(key) = &view.file_key {
-                    view.file_map.remove(key);
+                    remove_file_view(&mut view.file_map, key, cx);
                 }
                 self.load_file(index, cx);
             }
@@ -718,7 +746,9 @@ impl Grove {
     fn watch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
         let root = self.workspace_list[index].root.clone();
         let workspace_id = self.workspace_list[index].id;
-        let Some(watch) = fs_watch::start(&root) else { return };
+        let ignored_path_list = grove_runtime::ignored_directories(&root);
+        let Some(watch) = fs_watch::start(&root, ignored_path_list) else { return };
+        self.workspace_list[index].watch_ignored = Some(watch.ignored.clone());
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |this, cx| {
             let _watcher = watch.watcher;
@@ -799,7 +829,7 @@ impl Grove {
                     batch.files.iter().any(|path| path == &absolute || absolute.starts_with(path))
                 });
             if changed {
-                view.file_map.remove(&key);
+                remove_file_view(&mut view.file_map, &key, cx);
             }
         }
         self.reload_worktree(index, cx);
@@ -847,7 +877,7 @@ impl Grove {
             self.refresh(index, cx);
         } else {
             if let Some(key) = self.workspace_list[index].file_key.clone() {
-                self.workspace_list[index].file_map.remove(&key);
+                remove_file_view(&mut self.workspace_list[index].file_map, &key, cx);
             }
             self.reload_worktree(index, cx);
         }
@@ -890,9 +920,12 @@ impl Grove {
                         view.state.worktree = 0;
                     }
                 }
+                if let Some(filter) = &view.watch_ignored {
+                    filter.set(snapshot.ignored_path_list.clone());
+                }
                 view.snapshot = Some(snapshot);
                 view.root = view.snapshot.as_ref().unwrap().root.clone();
-                view.file_map.clear();
+                clear_file_views(&mut view.file_map, cx);
                 cx.notify();
                 if let Some(worktree) = view.worktree() {
                     let path = worktree.path.clone();
@@ -994,16 +1027,17 @@ impl Grove {
                     return;
                 }
             }
-            ReadResult::File(data) => {
-                let image_source = match &data.content {
+            ReadResult::File(mut data) => {
+                let image_source = match &mut data.content {
                     FileContent::Image(image) => Some(gpui_kit::ImageSource::Image(Arc::new(gpui_kit::Image::from_bytes(
                         gpui_image_format(image.format),
-                        image.bytes.to_vec(),
+                        std::mem::take(&mut image.bytes),
                     )))),
                     _ => None,
                 };
                 let view = &mut self.workspace_list[index];
                 if let Some(key) = &view.file_key {
+                    remove_file_view(&mut view.file_map, key, cx);
                     view.file_map.insert(
                         key.clone(),
                         FileView {
@@ -1083,7 +1117,7 @@ impl Grove {
             self.refresh(index, cx);
         } else {
             if let Some(key) = self.workspace_list[index].file_key.clone() {
-                self.workspace_list[index].file_map.remove(&key);
+                remove_file_view(&mut self.workspace_list[index].file_map, &key, cx);
             }
             self.reload_worktree(index, cx);
         }
@@ -1190,7 +1224,7 @@ impl Grove {
         view.files_tree = file::FileTree::default();
         view.changes_tree = file::FileTree::default();
         view.file_key = None;
-        view.file_map.clear();
+        clear_file_views(&mut view.file_map, cx);
         let root = view.root.clone();
         self.request(self.active, ReadRequest::Worktree { root, path }, cx);
     }

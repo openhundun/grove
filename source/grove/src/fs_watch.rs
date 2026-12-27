@@ -11,6 +11,7 @@ use notify::Watcher;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How long after the last event a refresh runs; a burst still becomes one refresh.
@@ -64,17 +65,43 @@ impl Batch {
     }
 }
 
+/// Git-ignored directory roots shared between the watcher callback and workspace snapshots.
+#[derive(Clone, Default)]
+pub struct IgnoreFilter {
+    path_list: Arc<std::sync::RwLock<Vec<PathBuf>>>,
+}
+
+impl IgnoreFilter {
+    pub fn new(path_list: Vec<PathBuf>) -> Self {
+        Self { path_list: Arc::new(std::sync::RwLock::new(path_list)) }
+    }
+
+    pub fn set(&self, path_list: Vec<PathBuf>) {
+        if let Ok(mut stored) = self.path_list.write() {
+            *stored = path_list;
+        }
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        self.path_list.read().is_ok_and(|path_list| path_list.iter().any(|prefix| path.starts_with(prefix)))
+    }
+}
+
 /// A running watcher and the channel its classifications arrive on.
 pub struct Watch {
     /// Dropping it ends OS-level watching; the owning task keeps it alive.
     pub watcher: RecommendedWatcher,
     pub receiver: smol::channel::Receiver<Change>,
+    /// Shared with the workspace so every snapshot can update the ignored roots.
+    pub ignored: IgnoreFilter,
 }
 
 /// Watches `root` recursively, if the platform watcher can be created and started.
-pub fn start(root: &Path) -> Option<Watch> {
+pub fn start(root: &Path, ignored_path_list: Vec<PathBuf>) -> Option<Watch> {
     let root = grove_platform::canonicalize_path(root).ok()?;
     let (sender, receiver) = smol::channel::unbounded();
+    let ignored = IgnoreFilter::new(ignored_path_list);
+    let filter = ignored.clone();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         let Ok(event) = result else { return };
         // Reading never changes what the panel shows.
@@ -86,6 +113,9 @@ pub fn start(root: &Path) -> Option<Watch> {
             let _ = sender.try_send(Change::Repositories);
         }
         for path in &event.paths {
+            if filter.contains(path) {
+                continue;
+            }
             if let Some(change) = classify(path, event.kind) {
                 // Unbounded: the owner collapses a burst into one refresh, so dropping here would
                 // lose the only signal for that burst.
@@ -95,7 +125,7 @@ pub fn start(root: &Path) -> Option<Watch> {
     })
     .ok()?;
     watcher.watch(&root, RecursiveMode::Recursive).ok()?;
-    Some(Watch { watcher, receiver })
+    Some(Watch { watcher, receiver, ignored })
 }
 
 /// Whether `path` is a directory that now holds a `.git` entry, as a worktree just created does.
@@ -137,6 +167,9 @@ pub fn classify(path: &Path, kind: EventKind) -> Option<Change> {
         if IGNORED_DIRECTORY.iter().any(|ignored| name == *ignored) {
             return None;
         }
+    }
+    if path.file_name().is_some_and(|name| name == ".gitignore") {
+        return Some(Change::Repositories);
     }
     Some(Change::Files(path.to_owned()))
 }
@@ -221,5 +254,30 @@ mod tests {
         assert!(batch.git && batch.repositories);
         assert!(batch.has_files());
         assert_eq!(batch.files, [PathBuf::from("/workspace/atlas/src/main.rs")]);
+    }
+
+    #[test]
+    fn gitignore_edits_ask_for_repository_discovery() {
+        assert_eq!(kind("/workspace/.gitignore"), Some(Change::Repositories));
+        assert_eq!(kind("/workspace/atlas/.gitignore"), Some(Change::Repositories));
+        assert_eq!(
+            classify(Path::new("/workspace/atlas/.gitignore"), EventKind::Create(notify::event::CreateKind::Any)),
+            Some(Change::Repositories)
+        );
+        assert_eq!(kind("/workspace/atlas/target/.gitignore"), None);
+    }
+
+    #[test]
+    fn ignore_filter_matches_prefixes_and_shares_updates() {
+        let filter = IgnoreFilter::new(vec![PathBuf::from("/workspace/.agents/__data__"), PathBuf::from("/workspace/atlas/target")]);
+        let watch_filter = filter.clone();
+        assert!(watch_filter.contains(Path::new("/workspace/.agents/__data__")));
+        assert!(watch_filter.contains(Path::new("/workspace/.agents/__data__/cache/entry")));
+        assert!(watch_filter.contains(Path::new("/workspace/atlas/target/debug/grove")));
+        assert!(!watch_filter.contains(Path::new("/workspace/.agents/__worktree__/grove")));
+        assert!(!watch_filter.contains(Path::new("/workspace/atlas/targeted/file")));
+        filter.set(vec![PathBuf::from("/workspace/generated")]);
+        assert!(watch_filter.contains(Path::new("/workspace/generated/out.rs")));
+        assert!(!watch_filter.contains(Path::new("/workspace/.agents/__data__/cache/entry")));
     }
 }

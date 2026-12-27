@@ -39,6 +39,7 @@ pub struct RepositorySnapshot {
 #[derive(Clone, Debug)]
 pub struct WorkspaceSnapshot {
     pub root: PathBuf,
+    pub ignored_path_list: Vec<PathBuf>,
     pub repository_list: Vec<RepositorySnapshot>,
     pub warning_list: Vec<String>,
 }
@@ -200,12 +201,13 @@ pub struct ImageData {
     pub format: ImageFormat,
     pub width: Option<u32>,
     pub height: Option<u32>,
-    pub bytes: Arc<[u8]>,
+    pub byte_len: u64,
+    pub bytes: Vec<u8>,
 }
 
 impl ImageData {
     pub fn byte_len(&self) -> u64 {
-        self.bytes.len() as u64
+        self.byte_len
     }
 }
 

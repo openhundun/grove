@@ -16,6 +16,7 @@ use std::ffi::OsString;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Write;
+use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Output;
@@ -23,6 +24,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 const MAX_DIFF_BYTES: u64 = 6 * fs::MAX_TEXT_BYTES;
 const WORKTREE_COMMIT_CACHE_LIMIT: usize = 64;
@@ -48,32 +51,106 @@ fn line(path: &Path, argument_list: &[&str]) -> Result<String, String> {
     Ok(text(run(path, argument_list)?)?.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-pub fn discover(root: &Path) -> Result<WorkspaceSnapshot, String> {
-    let root = canonicalize_path(root).map_err(|error| error.to_string())?;
-    let (candidate_list, mut warning_list) = fs::repository_candidates(&root)?;
-    let mut repository_map = BTreeMap::<PathBuf, RepositorySnapshot>::new();
-    for candidate in candidate_list {
-        let common = match line(&candidate, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
-            Ok(common) => PathBuf::from(common),
-            Err(error) => {
-                warning_list.push(format!("{}: {error}", candidate.display()));
-                continue;
+fn parallel_map<T, R>(item_list: &[T], task: impl Fn(&T) -> R + Sync) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+{
+    if item_list.len() <= 1 {
+        return item_list.iter().map(task).collect();
+    }
+    let worker_count = std::thread::available_parallelism().map(|count| count.get()).unwrap_or(4).clamp(2, 8).min(item_list.len());
+    let next_index = AtomicUsize::new(0);
+    let result_mutex = Mutex::new((0..item_list.len()).map(|_| None).collect::<Vec<Option<R>>>());
+    let task_ref = &task;
+    let mut panic_payload = None;
+    std::thread::scope(|scope| {
+        let mut handle_list = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let next_index = &next_index;
+            let result_mutex = &result_mutex;
+            handle_list.push(scope.spawn(move || {
+                loop {
+                    let index = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = item_list.get(index) else {
+                        break;
+                    };
+                    let result = task_ref(item);
+                    result_mutex.lock().unwrap()[index] = Some(result);
+                }
+            }));
+        }
+        for handle in handle_list {
+            if let Err(payload) = handle.join()
+                && panic_payload.is_none()
+            {
+                panic_payload = Some(payload);
             }
-        };
-        let common = match fs::within(&root, &common) {
-            Ok(common) => common,
-            Err(error) => {
-                warning_list.push(format!("{}: {error}", candidate.display()));
-                continue;
-            }
-        };
-        if repository_map.contains_key(&common) {
+        }
+    });
+    if let Some(payload) = panic_payload {
+        std::panic::resume_unwind(payload);
+    }
+    result_mutex.into_inner().unwrap().into_iter().map(|result| result.expect("parallel work result missing")).collect()
+}
+
+pub fn ignored_directories(root: &Path) -> Vec<PathBuf> {
+    let Ok(root) = canonicalize_path(root) else {
+        return Vec::new();
+    };
+    let Ok(byte_list) = run(&root, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]) else {
+        return Vec::new();
+    };
+    let mut ignored_path_list = Vec::new();
+    for field in byte_list.split(|byte| *byte == 0).filter(|field| !field.is_empty()) {
+        let path = path_from_git_bytes(field);
+        if !path.components().all(|component| matches!(component, Component::Normal(_))) {
             continue;
         }
-        let listing = match run(&candidate, &["worktree", "list", "--porcelain", "-z"]) {
+        let path = path.components().collect::<PathBuf>();
+        ignored_path_list.push(root.join(path));
+    }
+    ignored_path_list.sort();
+    ignored_path_list.dedup();
+    ignored_path_list
+}
+
+enum CandidateOutcome {
+    Duplicate,
+    Repository,
+    Warning(String),
+}
+
+pub fn discover(root: &Path) -> Result<WorkspaceSnapshot, String> {
+    let root = canonicalize_path(root).map_err(|error| error.to_string())?;
+    let ignored_path_list = ignored_directories(&root);
+    let (candidate_list, mut warning_list) = fs::repository_candidates(&root, &ignored_path_list)?;
+    let common_result_list = parallel_map(&candidate_list, |candidate| {
+        line(candidate, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).and_then(|common| fs::within(&root, &PathBuf::from(common)))
+    });
+    let mut seen_common_set = HashSet::new();
+    let mut candidate_outcome_list = Vec::with_capacity(candidate_list.len());
+    let mut repository_query_list = Vec::new();
+    for (candidate, result) in candidate_list.iter().zip(common_result_list) {
+        match result {
+            Ok(common) => {
+                if seen_common_set.insert(common.clone()) {
+                    candidate_outcome_list.push(CandidateOutcome::Repository);
+                    repository_query_list.push((candidate.clone(), common));
+                } else {
+                    candidate_outcome_list.push(CandidateOutcome::Duplicate);
+                }
+            }
+            Err(error) => candidate_outcome_list.push(CandidateOutcome::Warning(format!("{}: {error}", candidate.display()))),
+        }
+    }
+    let listing_result_list = parallel_map(&repository_query_list, |(candidate, _)| run(candidate, &["worktree", "list", "--porcelain", "-z"]));
+    let mut prepared_list: Vec<Result<Option<RepositorySnapshot>, String>> = Vec::with_capacity(repository_query_list.len());
+    for ((_candidate, common), listing_result) in repository_query_list.into_iter().zip(listing_result_list) {
+        let listing = match listing_result {
             Ok(listing) => listing,
             Err(error) => {
-                warning_list.push(error);
+                prepared_list.push(Err(error));
                 continue;
             }
         };
@@ -83,20 +160,10 @@ pub fn discover(root: &Path) -> Result<WorkspaceSnapshot, String> {
             worktree.path = canonicalize_path(&worktree.path).map_err(|error| error.to_string())?;
         }
         if worktree_list.is_empty() {
+            prepared_list.push(Ok(None));
             continue;
         }
         let path = worktree_list[0].path.clone();
-        for worktree in &mut worktree_list {
-            match read_worktree_state(&worktree.path) {
-                Ok(state) => {
-                    worktree.dirty = state.dirty;
-                    worktree.upstream = state.upstream;
-                    worktree.ahead = state.ahead;
-                    worktree.behind = state.behind;
-                }
-                Err(error) => warning_list.push(format!("{}: {error}", worktree.path.display())),
-            }
-        }
         let workspace_root = worktree_list.iter().any(|worktree| worktree.path == root);
         let name = if workspace_root {
             root.file_name().unwrap_or_default().to_string_lossy().into_owned()
@@ -104,11 +171,45 @@ pub fn discover(root: &Path) -> Result<WorkspaceSnapshot, String> {
             let directory = common.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
             directory.strip_suffix("--main").unwrap_or(&directory).to_owned()
         };
-        repository_map.insert(common.clone(), RepositorySnapshot { common_dir: common, path, name, workspace_root, worktree_list });
+        prepared_list.push(Ok(Some(RepositorySnapshot { common_dir: common, path, name, workspace_root, worktree_list })));
+    }
+    let mut worktree_path_list = Vec::new();
+    for result in &prepared_list {
+        if let Ok(Some(repository)) = result {
+            worktree_path_list.extend(repository.worktree_list.iter().map(|worktree| worktree.path.clone()));
+        }
+    }
+    let state_result_list = parallel_map(&worktree_path_list, |path| read_worktree_state(path));
+    let mut state_result_iter = state_result_list.into_iter();
+    let mut prepared_iter = prepared_list.into_iter();
+    let mut repository_map = BTreeMap::<PathBuf, RepositorySnapshot>::new();
+    for outcome in candidate_outcome_list {
+        match outcome {
+            CandidateOutcome::Duplicate => {}
+            CandidateOutcome::Warning(warning) => warning_list.push(warning),
+            CandidateOutcome::Repository => match prepared_iter.next().expect("repository result missing") {
+                Err(error) => warning_list.push(error),
+                Ok(None) => {}
+                Ok(Some(mut repository)) => {
+                    for worktree in &mut repository.worktree_list {
+                        match state_result_iter.next().expect("worktree state result missing") {
+                            Ok(state) => {
+                                worktree.dirty = state.dirty;
+                                worktree.upstream = state.upstream;
+                                worktree.ahead = state.ahead;
+                                worktree.behind = state.behind;
+                            }
+                            Err(error) => warning_list.push(format!("{}: {error}", worktree.path.display())),
+                        }
+                    }
+                    repository_map.insert(repository.common_dir.clone(), repository);
+                }
+            },
+        }
     }
     let mut repository_list: Vec<_> = repository_map.into_values().collect();
     repository_list.sort_by(|left, right| right.workspace_root.cmp(&left.workspace_root).then(left.name.cmp(&right.name)));
-    Ok(WorkspaceSnapshot { root, repository_list, warning_list })
+    Ok(WorkspaceSnapshot { root, ignored_path_list, repository_list, warning_list })
 }
 
 fn parse_worktrees(byte_list: &[u8]) -> Vec<WorktreeSnapshot> {

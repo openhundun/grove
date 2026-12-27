@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 pub const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 
 pub fn image_format(file: &Path) -> Option<ImageFormat> {
     let extension = file.extension()?.to_str()?;
@@ -126,7 +127,13 @@ fn image_content(format: ImageFormat, byte_list: Vec<u8>) -> FileContent {
             Err(error) => return FileContent::Unavailable(format!("Unreadable {} image: {error}", format.label())),
         }
     };
-    FileContent::Image(ImageData { format, width, height, bytes: Arc::from(byte_list) })
+    if let (Some(width), Some(height)) = (width, height)
+        && (width as u64) * (height as u64) > MAX_IMAGE_PIXELS
+    {
+        return FileContent::Unavailable("Image exceeds the 16 megapixel preview limit".into());
+    }
+    let byte_len = byte_list.len() as u64;
+    FileContent::Image(ImageData { format, width, height, byte_len, bytes: byte_list })
 }
 
 fn svg_dimensions(byte_list: &[u8]) -> (Option<u32>, Option<u32>) {
@@ -248,12 +255,15 @@ fn svg_view_box(value: &str) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
-pub fn repository_candidates(root: &Path) -> Result<(Vec<PathBuf>, Vec<String>), String> {
+pub fn repository_candidates(root: &Path, ignored_path_list: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<String>), String> {
     let root = canonicalize_path(root).map_err(|error| error.to_string())?;
     let mut candidate_list = Vec::new();
     let mut warning_list = Vec::new();
     let mut pending_list = vec![root.clone()];
     while let Some(path) = pending_list.pop() {
+        if ignored_path_list.iter().any(|ignored| path.starts_with(ignored)) {
+            continue;
+        }
         let is_repository = path.join(".git").exists();
         if is_repository {
             candidate_list.push(path.clone());

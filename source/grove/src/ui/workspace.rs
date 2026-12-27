@@ -222,6 +222,7 @@ impl Grove {
         let next_active = active_after_close(self.active, index, self.workspace_list.len());
         let view = &mut self.workspace_list[index];
         view.task = None;
+        clear_file_views(&mut view.file_map, cx);
         for session in view.session_list.iter_mut() {
             session.dispose(cx);
         }

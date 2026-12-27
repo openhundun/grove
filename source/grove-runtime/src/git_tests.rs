@@ -571,6 +571,25 @@ fn deleted_working_tree_paths_leave_the_file_list() {
 }
 
 #[test]
+fn parallel_probe_results_preserve_input_order() {
+    let item_list: Vec<usize> = (0..32).collect();
+    let result_list = parallel_map(&item_list, |item| *item * *item);
+    assert_eq!(result_list, item_list.iter().map(|item| *item * *item).collect::<Vec<_>>());
+}
+
+#[test]
+#[should_panic(expected = "parallel worker failed")]
+fn parallel_probe_propagates_worker_panic() {
+    let item_list = [0, 1, 2, 3];
+    let _ = parallel_map(&item_list, |item| {
+        if *item == 2 {
+            panic!("parallel worker failed");
+        }
+        *item
+    });
+}
+
+#[test]
 fn discover_reports_dirty_checkouts_and_untracked_content() {
     let fixture = GitFixture::new();
     fixture.write("tracked.txt", "tracked\n");
@@ -583,6 +602,52 @@ fn discover_reports_dirty_checkouts_and_untracked_content() {
     fixture.write("untracked.txt", "untracked\n");
     let dirty = discover(&fixture.path).unwrap();
     assert!(dirty.repository_list[0].worktree_list[0].dirty);
+}
+
+#[test]
+fn discovery_prunes_git_ignored_directories() {
+    let fixture = GitFixture::new();
+    fixture.write(".gitignore", "ignored/\n");
+    fixture.write("tracked.txt", "tracked\n");
+    fixture.commit("root");
+    std::fs::create_dir_all(fixture.path.join("ignored/nested")).unwrap();
+    fixture.git(&["init", "--quiet", "--initial-branch=main", "--template=", "ignored/nested"]);
+    fixture.write("ignored/nested/file.txt", "hidden\n");
+    let root = grove_platform::canonicalize_path(&fixture.path).unwrap();
+    let expected = vec![root.join("ignored")];
+    assert_eq!(ignored_directories(&fixture.path), expected);
+    let workspace = discover(&fixture.path).unwrap();
+    assert_eq!(workspace.ignored_path_list, expected);
+    assert_eq!(workspace.repository_list.len(), 1);
+    assert_eq!(workspace.repository_list[0].common_dir, root.join(".git"));
+    assert!(workspace.warning_list.is_empty(), "{:?}", workspace.warning_list);
+}
+
+#[test]
+fn discovery_keeps_multiple_repositories_in_stable_order() {
+    let fixture = GitFixture::new();
+    fixture.write("root.txt", "root\n");
+    fixture.commit("root");
+    for name in ["alpha", "beta"] {
+        std::fs::create_dir_all(fixture.path.join(name)).unwrap();
+        fixture.git(&["init", "--quiet", "--initial-branch=main", "--template=", name]);
+        fixture.write(&format!("{name}/file.txt"), "file\n");
+        fixture.git(&["-C", name, "add", "--all"]);
+        fixture.git(&["-C", name, "commit", "--quiet", "--message", "nested"]);
+    }
+    let first = discover(&fixture.path).unwrap();
+    let second = discover(&fixture.path).unwrap();
+    assert_eq!(format!("{first:?}"), format!("{second:?}"));
+    assert_eq!(first.repository_list.len(), 3);
+    assert!(first.repository_list[0].workspace_root);
+    let nested_name_list: Vec<&str> = first
+        .repository_list
+        .iter()
+        .filter(|repository| !repository.workspace_root)
+        .map(|repository| repository.name.as_str())
+        .collect();
+    assert_eq!(nested_name_list, ["alpha", "beta"]);
+    assert!(first.warning_list.is_empty(), "{:?}", first.warning_list);
 }
 
 #[test]
@@ -837,7 +902,7 @@ fn image_files_return_image_content_with_dimensions_and_bytes() {
     assert!(image.blame.is_empty());
     assert!(image.blame_notice.as_deref().unwrap().contains("image"));
     assert!(
-        matches!(&image.content, FileContent::Image(data) if data.format == ImageFormat::Png && data.width == Some(1) && data.height == Some(1) && &*data.bytes == PIXEL_PNG && data.byte_len() == PIXEL_PNG.len() as u64)
+        matches!(&image.content, FileContent::Image(data) if data.format == ImageFormat::Png && data.width == Some(1) && data.height == Some(1) && data.bytes.as_slice() == PIXEL_PNG && data.byte_len == PIXEL_PNG.len() as u64 && data.byte_len() == PIXEL_PNG.len() as u64)
     );
     let text = file(&fixture.path, &fixture.path, None, Path::new("note.txt")).unwrap();
     assert!(matches!(&text.content, FileContent::Text(source) if source.as_ref() == "plain text\n"));
@@ -862,4 +927,15 @@ fn svg_images_read_dimensions_from_attributes_and_view_box() {
     assert!(matches!(&boxed.content, FileContent::Image(data) if data.format == ImageFormat::Svg && data.width == Some(24) && data.height == Some(16)));
     let plain = file(&fixture.path, &fixture.path, None, Path::new("unsized.svg")).unwrap();
     assert!(matches!(&plain.content, FileContent::Image(data) if data.format == ImageFormat::Svg && data.width.is_none() && data.height.is_none()));
+}
+
+#[test]
+fn svg_images_over_the_pixel_limit_are_unavailable() {
+    let fixture = GitFixture::new();
+    fixture.write("huge.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"5000\" height=\"5000\"></svg>");
+    fixture.write("huge-viewbox.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 4096 4097\"></svg>");
+    let huge = file(&fixture.path, &fixture.path, None, Path::new("huge.svg")).unwrap();
+    assert!(matches!(&huge.content, FileContent::Unavailable(message) if message.contains("16 megapixel")));
+    let huge_viewbox = file(&fixture.path, &fixture.path, None, Path::new("huge-viewbox.svg")).unwrap();
+    assert!(matches!(&huge_viewbox.content, FileContent::Unavailable(message) if message.contains("16 megapixel")));
 }

@@ -888,7 +888,7 @@ fn image_zoom_label(zoom: Option<f32>) -> String {
     }
 }
 
-fn format_image_bytes(bytes: usize) -> String {
+fn format_image_bytes(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
     let mut value = bytes as f64;
     let mut unit = 0;
@@ -907,7 +907,7 @@ fn image_metadata_label(image: &ImageData) -> String {
     {
         parts.push(format!("{width} × {height}"));
     }
-    parts.push(format_image_bytes(image.bytes.len()));
+    parts.push(format_image_bytes(image.byte_len()));
     parts.join(" · ")
 }
 
@@ -921,7 +921,6 @@ mod tests {
     use super::image_zoom_label;
     use grove_core::data::ImageData;
     use grove_core::data::ImageFormat;
-    use std::sync::Arc;
 
     #[test]
     fn clamps_image_zoom_to_supported_range() {
@@ -945,9 +944,18 @@ mod tests {
 
     #[test]
     fn labels_image_metadata_and_zoom() {
-        let image = ImageData { format: ImageFormat::Png, width: Some(640), height: Some(480), bytes: Arc::from(vec![0u8; 1536]) };
+        let mut image = ImageData {
+            format: ImageFormat::Png,
+            width: Some(640),
+            height: Some(480),
+            byte_len: 1536,
+            bytes: vec![0u8; 1536],
+        };
         assert_eq!(image_metadata_label(&image), format!("{} · 640 × 480 · 1.5 KiB", ImageFormat::Png.label()));
-        let unknown = ImageData { format: ImageFormat::WebP, width: None, height: Some(480), bytes: Arc::from(Vec::new()) };
+        let taken = std::mem::take(&mut image.bytes);
+        assert_eq!(taken.len(), 1536);
+        assert_eq!(image_metadata_label(&image), format!("{} · 640 × 480 · 1.5 KiB", ImageFormat::Png.label()));
+        let unknown = ImageData { format: ImageFormat::WebP, width: None, height: Some(480), byte_len: 0, bytes: Vec::new() };
         assert_eq!(image_metadata_label(&unknown), format!("{} · 0 B", ImageFormat::WebP.label()));
         assert_eq!(image_zoom_label(None), "Fit");
         assert_eq!(image_zoom_label(Some(0.75)), "75%");
