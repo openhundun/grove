@@ -689,9 +689,9 @@ pub fn file(root: &Path, path: &Path, revision: Option<Revision>, file: &Path) -
     let mut notice = None;
     let mut old_path = None;
     if let Some(revision) = &revision {
-        if matches!(content, FileContent::Binary) {
+        if matches!(content, FileContent::Binary | FileContent::Image(_)) {
             notice = Some("Binary or non-UTF-8 content cannot be displayed as a text diff.".into());
-        } else if matches!(&content, FileContent::Unavailable(message) if message.contains("2 MiB")) {
+        } else if matches!(&content, FileContent::Unavailable(message) if message.contains("text preview limit")) {
             notice = Some("Full diff is not loaded for a file above the 2 MiB text preview limit.".into());
         } else {
             let history = history(root, &path, revision.clone())?;
@@ -757,7 +757,7 @@ pub fn file(root: &Path, path: &Path, revision: Option<Revision>, file: &Path) -
 fn side_text(content: &FileContent) -> Option<&str> {
     match content {
         FileContent::Text(source) => Some(source),
-        _ => None,
+        FileContent::Binary | FileContent::Image(_) | FileContent::Unavailable(_) => None,
     }
 }
 
@@ -817,6 +817,7 @@ fn working_blame(path: &Path, file: &Path, content: &FileContent) -> (Vec<BlameL
     let source = match content {
         FileContent::Text(source) => source,
         FileContent::Binary => return (Vec::new(), Some("Blame is unavailable for binary or non-UTF-8 content.".into())),
+        FileContent::Image(_) => return (Vec::new(), Some("Blame is unavailable for image content.".into())),
         FileContent::Unavailable(message) => {
             return (
                 Vec::new(),

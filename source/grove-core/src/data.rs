@@ -166,10 +166,54 @@ pub struct CompareRange {
     pub deletions: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+    Gif,
+    WebP,
+    Svg,
+    Bmp,
+    Tiff,
+    Ico,
+    Pnm,
+}
+
+impl ImageFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::Gif => "GIF",
+            Self::WebP => "WebP",
+            Self::Svg => "SVG",
+            Self::Bmp => "BMP",
+            Self::Tiff => "TIFF",
+            Self::Ico => "ICO",
+            Self::Pnm => "PNM",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ImageData {
+    pub format: ImageFormat,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub bytes: Arc<[u8]>,
+}
+
+impl ImageData {
+    pub fn byte_len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum FileContent {
     Text(Arc<str>),
     Binary,
+    Image(ImageData),
     Unavailable(String),
 }
 

@@ -1,5 +1,11 @@
 use super::*;
 
+const PIXEL_PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x04, 0x00, 0x00, 0x00, 0xb5, 0x1c, 0x0c,
+    0x02, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64, 0xf8, 0x0f, 0x00, 0x01, 0x05, 0x01, 0x01, 0x27, 0x18, 0xe3, 0x66, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+    0xae, 0x42, 0x60, 0x82,
+];
+
 #[test]
 fn status_keeps_index_worktree_rename_and_unusual_paths_distinct() {
     let data = parse_status(b"# branch.oid abcdef\0# branch.head feature\0# branch.ab +3 -2\x001 MM N... 100644 100644 100644 a b space\tname.rs\x002 R. N... 100644 100644 100644 a b R100 renamed.rs\0old name.rs\0? new\nfile.rs\0u UU N... 100644 100644 100644 100644 a b c conflict.rs\0", PathBuf::from("/workspace")).unwrap();
@@ -818,4 +824,42 @@ fn worktree_commit_summaries_refresh_when_head_moves() {
     assert_eq!(refreshed.commit_list[0].oid, second);
     assert_eq!(refreshed.commit_list[0].subject, "second commit");
     assert_eq!(refreshed.commit_list[1].oid, first);
+}
+
+#[test]
+fn image_files_return_image_content_with_dimensions_and_bytes() {
+    let fixture = GitFixture::new();
+    fixture.write("pixel.png", PIXEL_PNG);
+    fixture.write("note.txt", "plain text\n");
+    let image = file(&fixture.path, &fixture.path, None, Path::new("pixel.png")).unwrap();
+    assert!(image.notice.is_none());
+    assert!(image.patch.is_none());
+    assert!(image.blame.is_empty());
+    assert!(image.blame_notice.as_deref().unwrap().contains("image"));
+    assert!(
+        matches!(&image.content, FileContent::Image(data) if data.format == ImageFormat::Png && data.width == Some(1) && data.height == Some(1) && &*data.bytes == PIXEL_PNG && data.byte_len() == PIXEL_PNG.len() as u64)
+    );
+    let text = file(&fixture.path, &fixture.path, None, Path::new("note.txt")).unwrap();
+    assert!(matches!(&text.content, FileContent::Text(source) if source.as_ref() == "plain text\n"));
+    fixture.write("broken.png", b"not an image");
+    let broken = file(&fixture.path, &fixture.path, None, Path::new("broken.png")).unwrap();
+    assert!(matches!(&broken.content, FileContent::Unavailable(message) if message.contains("PNG")));
+}
+
+#[test]
+fn svg_images_read_dimensions_from_attributes_and_view_box() {
+    let fixture = GitFixture::new();
+    fixture.write(
+        "sized.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"12px\" height=\"8\"><rect width=\"12\" height=\"8\"/></svg>",
+    );
+    fixture.write("boxed.SVG", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 16\"></svg>");
+    fixture.write("unsized.svg", "<svg><circle/></svg>");
+    let sized = file(&fixture.path, &fixture.path, None, Path::new("sized.svg")).unwrap();
+    assert!(matches!(&sized.content, FileContent::Image(data) if data.format == ImageFormat::Svg && data.width == Some(12) && data.height == Some(8)));
+    assert!(sized.blame_notice.as_deref().unwrap().contains("image"));
+    let boxed = file(&fixture.path, &fixture.path, None, Path::new("boxed.SVG")).unwrap();
+    assert!(matches!(&boxed.content, FileContent::Image(data) if data.format == ImageFormat::Svg && data.width == Some(24) && data.height == Some(16)));
+    let plain = file(&fixture.path, &fixture.path, None, Path::new("unsized.svg")).unwrap();
+    assert!(matches!(&plain.content, FileContent::Image(data) if data.format == ImageFormat::Svg && data.width.is_none() && data.height.is_none()));
 }

@@ -7,6 +7,7 @@ edition = "2024"
 version = "0.1.0"
 
 [workspace.dependencies]
+base64         = "=0.22.1"
 ely-core       = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom", default-features = false, features = ["fonts"] }
 ely-editor     = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom" }
 ely-git        = { git = "https://github.com/icefery/Ely-GPUI-Components.git", branch = "custom" }
@@ -16,8 +17,10 @@ gpui-kit       = { version = "=1.0.0" }
 grove-core     = { path = "source/grove-core" }
 grove-platform = { path = "source/grove-platform" }
 grove-runtime  = { path = "source/grove-runtime" }
+image          = { version = "=0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "qoi", "tiff", "webp"] }
 jiff           = "0.2"
 markdown       = { version = "=1.0.0" }
+mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
 notify         = { version = "=9.0.0" }
 regex          = "1"
 rust-embed     = { version = "=8.14.0", features = ["include-exclude", "interpolate-folder-path", "debug-embed"] }

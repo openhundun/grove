@@ -4,6 +4,7 @@ name    = "grove"
 version = { workspace = true }
 
 [dependencies]
+base64         = { workspace = true }
 ely-core       = { workspace = true }
 ely-editor     = { workspace = true }
 ely-settings   = { workspace = true }
@@ -15,6 +16,7 @@ grove-platform = { workspace = true }
 grove-runtime  = { workspace = true }
 jiff           = { workspace = true }
 markdown       = { workspace = true }
+mermaid-rs-renderer = { workspace = true }
 notify         = { workspace = true }
 regex          = { workspace = true }
 rust-embed     = { workspace = true }

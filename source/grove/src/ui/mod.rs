@@ -60,6 +60,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 mod commit;
 mod detail;
@@ -122,6 +123,8 @@ enum RefreshTarget {
 type FileKey = (Option<Revision>, PathBuf);
 struct FileView {
     data: FileData,
+    image_source: Option<gpui_kit::ImageSource>,
+    image_zoom: Option<f32>,
     editor: Option<Entity<CodeEditor>>,
     _editor_observation: Option<Subscription>,
     diff: Option<Rc<Vec<Stretch>>>,
@@ -246,6 +249,20 @@ fn workspace_index(workspace_list: &[WorkspaceView], id: usize) -> Option<usize>
 
 fn read_event_index(workspace_list: &[WorkspaceView], event: &ReadEvent) -> Option<usize> {
     workspace_index(workspace_list, event.workspace).filter(|&index| workspace_list[index].generation == event.generation)
+}
+
+fn gpui_image_format(format: grove_core::data::ImageFormat) -> gpui_kit::ImageFormat {
+    match format {
+        grove_core::data::ImageFormat::Png => gpui_kit::ImageFormat::Png,
+        grove_core::data::ImageFormat::Jpeg => gpui_kit::ImageFormat::Jpeg,
+        grove_core::data::ImageFormat::Gif => gpui_kit::ImageFormat::Gif,
+        grove_core::data::ImageFormat::WebP => gpui_kit::ImageFormat::Webp,
+        grove_core::data::ImageFormat::Svg => gpui_kit::ImageFormat::Svg,
+        grove_core::data::ImageFormat::Bmp => gpui_kit::ImageFormat::Bmp,
+        grove_core::data::ImageFormat::Tiff => gpui_kit::ImageFormat::Tiff,
+        grove_core::data::ImageFormat::Ico => gpui_kit::ImageFormat::Ico,
+        grove_core::data::ImageFormat::Pnm => gpui_kit::ImageFormat::Pnm,
+    }
 }
 /// Compares a Git path entry with a relative path regardless of separator spelling.
 fn same_git_path(candidate: &Path, relative: &Path, absolute: &Path) -> bool {
@@ -978,12 +995,21 @@ impl Grove {
                 }
             }
             ReadResult::File(data) => {
+                let image_source = match &data.content {
+                    FileContent::Image(image) => Some(gpui_kit::ImageSource::Image(Arc::new(gpui_kit::Image::from_bytes(
+                        gpui_image_format(image.format),
+                        image.bytes.to_vec(),
+                    )))),
+                    _ => None,
+                };
                 let view = &mut self.workspace_list[index];
                 if let Some(key) = &view.file_key {
                     view.file_map.insert(
                         key.clone(),
                         FileView {
                             data,
+                            image_source,
+                            image_zoom: None,
                             editor: None,
                             _editor_observation: None,
                             diff: None,
@@ -1438,6 +1464,19 @@ impl Grove {
             .w(px(SPACE_6))
             .h(px(CHROME))
             .p_0()
+            .rounded_none()
+            .flex_shrink_0()
+            .refine_style(&self.settings.ui.style())
+    }
+
+    fn text_button(&self, id: impl Into<ElementId>, label: impl Into<SharedString>, accessibility_label: impl Into<SharedString>) -> Button {
+        Button::new(id)
+            .label(label)
+            .accessibility_label(accessibility_label)
+            .ghost()
+            .xsmall()
+            .h(px(CHROME))
+            .px(px(SPACE_1_5))
             .rounded_none()
             .flex_shrink_0()
             .refine_style(&self.settings.ui.style())

@@ -5,11 +5,19 @@ use ely_editor::FindWidget;
 use ely_editor::find_all;
 use gpui::Axis;
 use gpui::Hsla;
+use gpui::ImageSource;
+use gpui::ObjectFit;
 use gpui::Pixels;
+use gpui::Role;
 use gpui::ScrollStrategy;
+use gpui::img;
 use gpui::rgba;
 use gpui_kit::component::Disableable as _;
 use std::rc::Rc;
+
+const IMAGE_ZOOM_MIN: f32 = 0.1;
+const IMAGE_ZOOM_MAX: f32 = 8.0;
+const IMAGE_ZOOM_STEP: f32 = 0.25;
 
 impl Grove {
     /// The visible detail surface a find box can search right now.
@@ -17,6 +25,9 @@ impl Grove {
         let file = self.view().file_key.as_ref().and_then(|key| self.view().file_map.get(key))?;
         match self.state().mode {
             Mode::Files => {
+                if matches!(&file.data.content, FileContent::Image(_)) {
+                    return None;
+                }
                 let markdown = super::markdown::is_markdown(&file.data.path) && matches!(&file.data.content, FileContent::Text(_));
                 if markdown && file.markdown_preview {
                     return None;
@@ -262,6 +273,98 @@ impl Grove {
         div().absolute().top(px(SPACE_1_5)).right(px(SPACE_3)).child(widget).into_any_element()
     }
 
+    fn set_image_zoom(&mut self, workspace_id: usize, key: &FileKey, zoom: Option<f32>, cx: &mut Context<Self>) {
+        let Some(file) = self
+            .workspace_list
+            .iter_mut()
+            .find(|workspace| workspace.id == workspace_id)
+            .and_then(|workspace| workspace.file_map.get_mut(key))
+        else {
+            return;
+        };
+        let zoom = zoom.map(clamp_image_zoom);
+        if file.image_zoom == zoom {
+            return;
+        }
+        file.image_zoom = zoom;
+        cx.notify();
+    }
+
+    fn step_image_zoom(&mut self, workspace_id: usize, key: &FileKey, steps: f32, cx: &mut Context<Self>) {
+        let Some(file) = self
+            .workspace_list
+            .iter_mut()
+            .find(|workspace| workspace.id == workspace_id)
+            .and_then(|workspace| workspace.file_map.get_mut(key))
+        else {
+            return;
+        };
+        let current = file.image_zoom.unwrap_or(1.0);
+        let zoom = clamp_image_zoom(current + steps * IMAGE_ZOOM_STEP);
+        if file.image_zoom == Some(zoom) {
+            return;
+        }
+        file.image_zoom = Some(zoom);
+        cx.notify();
+    }
+
+    fn image_view(&self, image: &ImageData, source: ImageSource, zoom: Option<f32>) -> AnyElement {
+        let dimensions = image.width.zip(image.height).filter(|(width, height)| *width > 0 && *height > 0);
+        let effective_zoom = zoom.filter(|_| dimensions.is_some()).map(clamp_image_zoom);
+        let metadata = image_metadata_label(image);
+        let zoom_label = image_zoom_label(effective_zoom);
+        let canvas = match (dimensions, effective_zoom) {
+            (Some((width, height)), Some(scale)) => {
+                let width = width as f32 * scale;
+                let height = height as f32 * scale;
+                div().id("file-image-canvas").flex_1().min_w_0().min_h_0().overflow_scroll().bg(rgb(BG)).child(
+                    h_flex()
+                        .min_w_full()
+                        .min_h_full()
+                        .w(px(width))
+                        .h(px(height))
+                        .items_center()
+                        .justify_center()
+                        .child(img(source).id("file-image").w(px(width)).h(px(height)).flex_shrink_0().object_fit(ObjectFit::Contain)),
+                )
+            }
+            _ => div()
+                .id("file-image-fit")
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .bg(rgb(BG))
+                .child(img(source).id("file-image").size_full().object_fit(ObjectFit::Contain)),
+        };
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(canvas)
+            .child(
+                h_flex()
+                    .id("file-image-metadata")
+                    .role(Role::Label)
+                    .aria_label(format!("{metadata}; {zoom_label}"))
+                    .flex_shrink_0()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(SPACE_3))
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_1))
+                    .bg(rgb(SURFACE))
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .refine_style(&self.settings.secondary_ui_style())
+                    .text_color(rgb(MUTED))
+                    .child(div().min_w_0().flex_1().overflow_hidden().whitespace_nowrap().child(metadata))
+                    .child(div().id("file-image-zoom-label").flex_shrink_0().child(zoom_label)),
+            )
+            .into_any_element()
+    }
+
     fn navigate_diff(&mut self, workspace_id: usize, file_key: &FileKey, target: usize, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace_list.iter_mut().find(|workspace| workspace.id == workspace_id) else {
             return;
@@ -331,7 +434,7 @@ impl Grove {
                     .overflow_y_scroll()
                     .p(px(SPACE_4))
                     .bg(rgb(0xffffff))
-                    .child(super::markdown_theme::render(history.message.clone(), &self.settings.preview))
+                    .child(super::markdown_theme::render(history.message.clone(), &self.settings.preview, None))
                     .into_any_element()
             } else if let Some(editor) = &self.view().message_editor {
                 editor_view(editor, &self.settings, window, cx)
@@ -349,16 +452,60 @@ impl Grove {
                 .into_any_element();
         };
         if self.state().mode == Mode::Files {
+            let workspace_root = self.view().selected_worktree.clone().or_else(|| self.view().worktree().map(|worktree| worktree.path.clone()));
+            let markdown_base = workspace_root.map(|workspace_root| {
+                let document_dir = workspace_root.join(&file.data.path).parent().map(Path::to_path_buf).unwrap_or_else(|| workspace_root.clone());
+                super::markdown_theme::MarkdownBase { workspace_root, document_dir }
+            });
             let markdown = super::markdown::is_markdown(&file.data.path) && matches!(&file.data.content, FileContent::Text(_));
             let preview = markdown && file.markdown_preview;
+            let is_image = matches!(&file.data.content, FileContent::Image(_));
+            let can_zoom = match &file.data.content {
+                FileContent::Image(image) => image.width.zip(image.height).is_some_and(|(width, height)| width > 0 && height > 0),
+                _ => false,
+            };
+            let image_zoom = if can_zoom { file.image_zoom.map(clamp_image_zoom) } else { None };
             let workspace_id = self.view().id;
             let file_key = self.view().file_key.as_ref().unwrap().clone();
+            let markdown_key = file_key.clone();
+            let image_fit_key = file_key.clone();
+            let image_actual_key = file_key.clone();
+            let image_zoom_out_key = file_key.clone();
+            let image_zoom_in_key = file_key.clone();
             let blame_on = self.state().file_blame;
             let blame_available = file.blame_column.is_some();
             let show_file_blame = file.editor.is_some() && !preview;
+            let zoom_out_disabled = !can_zoom || image_zoom.is_some_and(|scale| scale <= IMAGE_ZOOM_MIN);
+            let zoom_in_disabled = !can_zoom || image_zoom.is_some_and(|scale| scale >= IMAGE_ZOOM_MAX);
             let head = self
                 .chrome("FILE")
                 .child(div().flex_1())
+                .when(is_image, |head| {
+                    head.child(
+                        self.text_button("file-image-fit", "Fit", "Fit image to pane")
+                            .toggled(image_zoom.is_none())
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_image_zoom(workspace_id, &image_fit_key, None, cx))),
+                    )
+                    .child(
+                        self.text_button("file-image-actual", "1:1", "Zoom to 100%")
+                            .toggled(image_zoom == Some(1.0))
+                            .disabled(!can_zoom)
+                            .when(!can_zoom, |button| button.opacity(0.35))
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_image_zoom(workspace_id, &image_actual_key, Some(1.0), cx))),
+                    )
+                    .child(
+                        self.icon_button("file-image-zoom-out", IconName::ZoomOut, "Zoom out")
+                            .disabled(zoom_out_disabled)
+                            .when(zoom_out_disabled, |button| button.opacity(0.35))
+                            .on_click(cx.listener(move |this, _, _, cx| this.step_image_zoom(workspace_id, &image_zoom_out_key, -1.0, cx))),
+                    )
+                    .child(
+                        self.icon_button("file-image-zoom-in", IconName::ZoomIn, "Zoom in")
+                            .disabled(zoom_in_disabled)
+                            .when(zoom_in_disabled, |button| button.opacity(0.35))
+                            .on_click(cx.listener(move |this, _, _, cx| this.step_image_zoom(workspace_id, &image_zoom_in_key, 1.0, cx))),
+                    )
+                })
                 .when(markdown, |head| {
                     head.child(
                         self.icon_button(
@@ -372,7 +519,7 @@ impl Grove {
                                 .workspace_list
                                 .iter_mut()
                                 .find(|workspace| workspace.id == workspace_id)
-                                .and_then(|workspace| workspace.file_map.get_mut(&file_key))
+                                .and_then(|workspace| workspace.file_map.get_mut(&markdown_key))
                             {
                                 file.markdown_preview = !preview;
                                 cx.notify();
@@ -389,13 +536,19 @@ impl Grove {
                             .on_click(cx.listener(move |this, _, _, cx| this.set_file_blame(workspace_id, !blame_on, cx))),
                     )
                 })
-                .child(
-                    self.icon_button("preview-find", IconName::Search, "Find in preview")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
-                )
+                .when(!is_image, |head| {
+                    head.child(
+                        self.icon_button("preview-find", IconName::Search, "Find in preview")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
+                    )
+                })
                 .child(self.refresh_button("refresh-preview", "Refresh file preview", RefreshTarget::File, cx));
-            let body = match (&file.data.content, preview) {
-                (FileContent::Text(source), true) => div()
+            let body = match &file.data.content {
+                FileContent::Image(image) => match file.image_source.clone() {
+                    Some(source) => self.image_view(image, source, file.image_zoom),
+                    None => self.notice(content_notice(&file.data.content)),
+                },
+                FileContent::Text(source) if preview => div()
                     .id("file-markdown-preview")
                     .size_full()
                     .min_w_0()
@@ -403,7 +556,7 @@ impl Grove {
                     .overflow_y_scroll()
                     .p(px(SPACE_4))
                     .bg(rgb(0xffffff))
-                    .child(super::markdown_theme::render(source.clone(), &self.settings.preview))
+                    .child(super::markdown_theme::render(source.clone(), &self.settings.preview, markdown_base))
                     .into_any_element(),
                 _ => file
                     .editor
@@ -411,7 +564,7 @@ impl Grove {
                     .map(|editor| editor_view(editor, &self.settings, window, cx))
                     .unwrap_or_else(|| self.notice(content_notice(&file.data.content))),
             };
-            let show_find = self.find.visible && self.find.target == Some(FindTarget::Preview);
+            let show_find = self.find.visible && self.find.target == Some(FindTarget::Preview) && !is_image;
             let body_box = div()
                 .relative()
                 .flex_1()
@@ -719,6 +872,85 @@ fn content_notice(content: &FileContent) -> String {
     match content {
         FileContent::Text(_) => "No textual patch available".into(),
         FileContent::Binary => "Binary or non-UTF-8 content; text preview is unavailable".into(),
+        FileContent::Image(_) => "Image preview is unavailable".into(),
         FileContent::Unavailable(error) => error.clone(),
+    }
+}
+
+fn clamp_image_zoom(scale: f32) -> f32 {
+    if scale.is_nan() { 1.0 } else { scale.clamp(IMAGE_ZOOM_MIN, IMAGE_ZOOM_MAX) }
+}
+
+fn image_zoom_label(zoom: Option<f32>) -> String {
+    match zoom {
+        None => "Fit".into(),
+        Some(scale) => format!("{}%", (clamp_image_zoom(scale) * 100.0).round() as i64),
+    }
+}
+
+fn format_image_bytes(bytes: usize) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {}", UNITS[unit]) }
+}
+
+fn image_metadata_label(image: &ImageData) -> String {
+    let mut parts = vec![image.format.label().to_owned()];
+    if let (Some(width), Some(height)) = (image.width, image.height)
+        && width > 0
+        && height > 0
+    {
+        parts.push(format!("{width} × {height}"));
+    }
+    parts.push(format_image_bytes(image.bytes.len()));
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IMAGE_ZOOM_MAX;
+    use super::IMAGE_ZOOM_MIN;
+    use super::clamp_image_zoom;
+    use super::format_image_bytes;
+    use super::image_metadata_label;
+    use super::image_zoom_label;
+    use grove_core::data::ImageData;
+    use grove_core::data::ImageFormat;
+    use std::sync::Arc;
+
+    #[test]
+    fn clamps_image_zoom_to_supported_range() {
+        assert_eq!(clamp_image_zoom(0.01), IMAGE_ZOOM_MIN);
+        assert_eq!(clamp_image_zoom(1.5), 1.5);
+        assert_eq!(clamp_image_zoom(20.0), IMAGE_ZOOM_MAX);
+        assert_eq!(clamp_image_zoom(f32::NAN), 1.0);
+        assert_eq!(clamp_image_zoom(f32::INFINITY), IMAGE_ZOOM_MAX);
+        assert_eq!(clamp_image_zoom(f32::NEG_INFINITY), IMAGE_ZOOM_MIN);
+    }
+
+    #[test]
+    fn formats_image_byte_sizes() {
+        assert_eq!(format_image_bytes(0), "0 B");
+        assert_eq!(format_image_bytes(1023), "1023 B");
+        assert_eq!(format_image_bytes(1024), "1.0 KiB");
+        assert_eq!(format_image_bytes(1536), "1.5 KiB");
+        assert_eq!(format_image_bytes(1024 * 1024), "1.0 MiB");
+        assert_eq!(format_image_bytes(3 * 1024 * 1024 / 2), "1.5 MiB");
+    }
+
+    #[test]
+    fn labels_image_metadata_and_zoom() {
+        let image = ImageData { format: ImageFormat::Png, width: Some(640), height: Some(480), bytes: Arc::from(vec![0u8; 1536]) };
+        assert_eq!(image_metadata_label(&image), format!("{} · 640 × 480 · 1.5 KiB", ImageFormat::Png.label()));
+        let unknown = ImageData { format: ImageFormat::WebP, width: None, height: Some(480), bytes: Arc::from(Vec::new()) };
+        assert_eq!(image_metadata_label(&unknown), format!("{} · 0 B", ImageFormat::WebP.label()));
+        assert_eq!(image_zoom_label(None), "Fit");
+        assert_eq!(image_zoom_label(Some(0.75)), "75%");
+        assert_eq!(image_zoom_label(Some(1.0)), "100%");
     }
 }
