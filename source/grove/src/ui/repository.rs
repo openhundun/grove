@@ -12,9 +12,8 @@ const BEHIND_COLOR: u32 = 0xb42318;
 /// Uncommitted working-tree content: a warning, not an error.
 const DIRTY_COLOR: u32 = 0xb45309;
 
-fn matches_repository_path(panel: &ListPanelState, workspace_root: &Path, path: &Path) -> bool {
-    let relative = path.strip_prefix(workspace_root).unwrap_or(path);
-    panel.matches_query(relative.to_string_lossy().as_ref())
+fn matches_worktree(panel: &ListPanelState, worktree: &WorktreeSnapshot) -> bool {
+    panel.matches_query(&worktree.label()) || worktree.path.file_name().is_some_and(|name| panel.matches_query(name.to_string_lossy().as_ref()))
 }
 
 fn worktree_track(worktree: &WorktreeSnapshot) -> (Option<usize>, Option<usize>) {
@@ -117,20 +116,15 @@ impl Grove {
         }
         if let Some(snapshot) = &self.view().snapshot {
             for (repo_index, repo) in snapshot.repository_list.iter().enumerate() {
-                let repo_matches = panel.matches_query(&repo.name) || matches_repository_path(panel, &workspace_root, &repo.path);
-                if !repo_matches
-                    && !repo
-                        .worktree_list
-                        .iter()
-                        .any(|worktree| matches_repository_path(panel, &workspace_root, &worktree.path) || panel.matches_query(&worktree.label()))
-                {
+                let repo_matches = panel.matches_query(&repo.name);
+                if !repo_matches && !repo.worktree_list.iter().any(|worktree| matches_worktree(panel, worktree)) {
                     continue;
                 }
                 let visible_worktree_list: Vec<(usize, &WorktreeSnapshot)> = repo
                     .worktree_list
                     .iter()
                     .enumerate()
-                    .filter(|(_, worktree)| repo_matches || matches_repository_path(panel, &workspace_root, &worktree.path) || panel.matches_query(&worktree.label()))
+                    .filter(|(_, worktree)| repo_matches || matches_worktree(panel, worktree))
                     .collect();
                 let ahead_sum: usize = repo.worktree_list.iter().filter_map(|worktree| worktree.ahead).sum();
                 let unknown_count = repo.worktree_list.iter().filter(|worktree| worktree_unpushed_unknown(worktree)).count();
@@ -385,22 +379,36 @@ impl Grove {
 
 #[cfg(test)]
 mod tests {
-    use super::matches_repository_path;
+    use super::matches_worktree;
     use crate::workspace_state::ListPanelState;
-    use std::path::Path;
+    use grove_core::data::WorktreeSnapshot;
 
     #[test]
-    fn repository_search_matches_relative_paths_not_workspace_prefix() {
+    fn repository_search_matches_labels_basenames_and_repo_names_not_paths() {
         let mut panel = ListPanelState::new(true, true);
+        let worktree = |path: &str, branch: &str| WorktreeSnapshot {
+            path: path.into(),
+            primary: false,
+            branch: Some(branch.into()),
+            head: None,
+            locked: false,
+            ahead: None,
+            behind: None,
+            upstream: None,
+            dirty: false,
+        };
         panel.query = "(ruijie-workspace|classify-audit)".into();
-        let root = Path::new("/opt/code/ruijie-workspace");
-        assert!(matches_repository_path(
+        assert!(matches_worktree(
             &panel,
-            root,
-            Path::new("/opt/code/ruijie-workspace/.agents/__worktree__/feature-classify-audit")
+            &worktree("/opt/code/ruijie-workspace/.agents/__worktree__/worktree-1", "feature-classify-audit")
         ));
-        assert!(!matches_repository_path(&panel, root, Path::new("/opt/code/ruijie-workspace/.agents/__worktree__/other-branch")));
-        assert!(!matches_repository_path(&panel, root, root));
+        assert!(matches_worktree(&panel, &worktree("/opt/code/other/ruijie-workspace", "other-branch")));
+        assert!(!matches_worktree(&panel, &worktree("/opt/code/ruijie-workspace/.agents/__worktree__/other-branch", "other-branch")));
         assert!(panel.matches_query("ruijie-workspace"));
+        panel.query = ".agents/__worktree__".into();
+        assert!(!matches_worktree(
+            &panel,
+            &worktree("/opt/code/ruijie-workspace/.agents/__worktree__/feature-classify-audit", "feature-classify-audit")
+        ));
     }
 }
