@@ -504,20 +504,47 @@ fn filesystem_blame_uses_loaded_stdin_text_and_handles_a_near_limit_line() {
 }
 
 #[test]
-fn blame_parser_preserves_crlf_and_rejects_transformed_or_incomplete_mapping() {
+fn blame_parser_accepts_crlf_or_lf_and_rejects_transformed_or_incomplete_mapping() {
     let oid = "1".repeat(40);
     let record = format!("{oid} 9 1 1\nauthor UTF-8 作者\nauthor-time 123\nsummary retained summary 摘要\nfilename \"space\\nname.txt\"\n\tfirst\r\n");
-    let data = parse_blame(&mut record.as_bytes(), "first\r\n").unwrap();
-    assert_eq!(data.len(), 1);
-    assert_eq!(data[0].line, 1);
-    assert_eq!(data[0].oid, oid);
-    assert_eq!(data[0].author, "UTF-8 作者");
-    assert_eq!(data[0].summary, "retained summary 摘要");
-    assert_eq!(data[0].time, 123);
-    assert!(parse_blame(&mut record.as_bytes(), "first\n").unwrap_err().contains("transformed"));
+    for source in ["first\r\n", "first\n"] {
+        let data = parse_blame(&mut record.as_bytes(), source).unwrap();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].line, 1);
+        assert_eq!(data[0].oid, oid);
+        assert_eq!(data[0].author, "UTF-8 作者");
+        assert_eq!(data[0].summary, "retained summary 摘要");
+        assert_eq!(data[0].time, 123);
+    }
+    assert!(parse_blame(&mut record.as_bytes(), "changed\r\n").unwrap_err().contains("transformed"));
     assert!(parse_blame(&mut record.as_bytes(), "first\r\nsecond\n").unwrap_err().contains("fewer lines"));
     let shifted = record.replacen(" 9 1 1\n", " 9 2 1\n", 1);
     assert!(parse_blame(&mut shifted.as_bytes(), "first\r\n").unwrap_err().contains("line numbers"));
+}
+
+#[test]
+fn autocrlf_true_working_tree_blames_crlf_content() {
+    let fixture = GitFixture::new();
+    fixture.git(&["config", "core.autocrlf", "true"]);
+    let root_source = numbered_source().replace('\n', "\r\n");
+    fixture.write("file.txt", &root_source);
+    let oid = fixture.commit("root crlf");
+    let working_source = root_source.replace("line 025\r\n", "edited crlf\r\n");
+    fixture.write("file.txt", &working_source);
+    let preview = file(&fixture.path, &fixture.path, None, Path::new("file.txt")).unwrap();
+    assert!(matches!(&preview.content, FileContent::Text(text) if text.as_ref() == working_source));
+    assert!(preview.blame_notice.is_none(), "{:?}", preview.blame_notice);
+    assert_eq!(preview.blame.len(), 96);
+    assert!(preview.blame[24].uncommitted);
+    assert_eq!(preview.blame[25].oid, oid);
+    let unstaged = fixture.file(Revision::Unstaged, "file.txt");
+    assert!(unstaged.notice.is_none(), "{:?}", unstaged.notice);
+    assert!(unstaged.patch.is_some());
+    let blame = unstaged.diff_blame.expect("diff blame");
+    assert_eq!(blame.old.len(), 96);
+    assert_eq!(blame.new.len(), 96);
+    assert!(blame.new[24].uncommitted);
+    assert!(!blame.new[25].uncommitted);
 }
 
 #[test]

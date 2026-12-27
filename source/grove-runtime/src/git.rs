@@ -885,6 +885,9 @@ fn read_blame_line(input: &mut impl BufRead, buffer: &mut Vec<u8>) -> Result<boo
     let count = input.read_until(b'\n', buffer).map_err(|error| format!("git blame stdout: {error}"))?;
     if buffer.last() == Some(&b'\n') {
         buffer.pop();
+        if buffer.last() == Some(&b'\r') {
+            buffer.pop();
+        }
     }
     Ok(count > 0)
 }
@@ -919,7 +922,8 @@ fn parse_blame(input: &mut impl BufRead, source: &str) -> Result<Vec<BlameLine>,
                 return Err("Incomplete Git blame line record".into());
             }
             if let Some(value) = buffer.strip_prefix(b"\t") {
-                if value != source_line.as_bytes() {
+                let expected = source_line.strip_suffix('\r').unwrap_or(source_line);
+                if value != expected.as_bytes() {
                     return Err("Git transformed the loaded working text; its blame cannot be mapped to the displayed lines".into());
                 }
                 break;

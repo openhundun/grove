@@ -1,4 +1,5 @@
 //! Grove 的全局配置位于 `~/.config/grove/config.json`，只使用 `HOME`，不读取 XDG 路径覆盖。
+//! Windows 优先使用 `%APPDATA%\Grove\config.json`，APPDATA 缺失或非绝对时回退 `%USERPROFILE%\.config\grove\config.json`.
 //!
 //! ## 配置结构
 //!
@@ -275,7 +276,15 @@ impl Settings {
     }
 
     pub fn load(_cx: &App) -> (Self, Option<String>) {
-        let loaded = home_directory().and_then(|home| Self::load_from_paths(&config_path_for_home(&home), &legacy_path_for_home(&home)));
+        let loaded = home_directory().and_then(|home| {
+            let path = current_config_path(&home)?;
+            let previous = config_path_for_home(&home);
+            let legacy = legacy_path_for_home(&home);
+            match (previous != path).then_some(previous) {
+                Some(previous) => Self::load_from_paths_with_previous(&path, Some(&previous), &legacy),
+                None => Self::load_from_paths(&path, &legacy),
+            }
+        });
         match loaded {
             Ok(loaded) => loaded,
             Err(error) => (Self::default(), Some(format!("{error} Default settings are in use. No settings file has been changed."))),
@@ -340,19 +349,32 @@ impl Settings {
     }
 
     fn load_from_paths(path: &Path, legacy_path: &Path) -> Result<(Self, Option<String>), String> {
+        Self::load_from_paths_with_previous(path, None, legacy_path)
+    }
+
+    fn load_from_paths_with_previous(path: &Path, previous_path: Option<&Path>, legacy_path: &Path) -> Result<(Self, Option<String>), String> {
         if let Some(settings) = Self::read_from_path(path, Self::from_json)? {
             return Ok((settings, None));
+        }
+        if let Some(previous_path) = previous_path.filter(|previous| *previous != path)
+            && let Some(settings) = Self::read_from_path(previous_path, Self::from_json)?
+        {
+            return Ok(Self::migrate_loaded(settings, previous_path, path));
         }
         let Some(settings) = Self::read_from_path(legacy_path, Self::from_legacy_json)? else {
             return Ok((Self::default(), None));
         };
-        let error = settings.save_to_path(path).err().map(|error| {
+        Ok(Self::migrate_loaded(settings, legacy_path, path))
+    }
+
+    fn migrate_loaded(settings: Self, source_path: &Path, target_path: &Path) -> (Self, Option<String>) {
+        let error = settings.save_to_path(target_path).err().map(|error| {
             format!(
                 "{error} Preferences loaded from {} remain in use. The legacy settings file has not been changed.",
-                legacy_path.display()
+                source_path.display()
             )
         });
-        Ok((settings, error))
+        (settings, error)
     }
 
     fn read_from_path(path: &Path, parse: fn(&[u8]) -> Result<Self, String>) -> Result<Option<Self>, String> {
@@ -516,7 +538,28 @@ fn bounded_number(group: &Map<String, Value>, component: &str, field: &str, defa
 }
 
 pub fn config_path() -> Result<PathBuf, String> {
-    Ok(config_path_for_home(&home_directory()?))
+    let home = home_directory()?;
+    current_config_path(&home)
+}
+
+fn current_config_path(home: &Path) -> Result<PathBuf, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let appdata = std::env::var_os("APPDATA").filter(|value| !value.is_empty()).map(PathBuf::from);
+        return Ok(config_path_for_appdata(appdata.as_deref(), home));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(config_path_for_home(home))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn config_path_for_appdata(appdata: Option<&Path>, home: &Path) -> PathBuf {
+    appdata
+        .filter(|base| base.is_absolute())
+        .map(|base| base.join("Grove").join("config.json"))
+        .unwrap_or_else(|| config_path_for_home(home))
 }
 
 fn config_path_for_home(home: &Path) -> PathBuf {
@@ -916,6 +959,54 @@ mod tests {
             fs::read_link(path_list.home.join(".config")).expect("read preserved configuration symlink"),
             PathBuf::from("missing-config-directory")
         );
+    }
+    #[test]
+    fn previous_canonical_configuration_migrates_without_changing_source() {
+        let path_list = TestPaths::new();
+        let previous = path_list.home.join("previous/config.json");
+        let target = path_list.home.join("appdata/Grove/config.json");
+        let mut settings = Settings::default();
+        settings.editor.font_size = 21.0;
+        settings.file_panel.view_mode = PanelViewMode::Flat;
+        settings.diff_panel.view_mode = DiffViewMode::Split;
+        settings.save_to_path(&previous).expect("write previous canonical settings");
+        let source = fs::read(&previous).expect("read previous canonical settings");
+        let (loaded, error) = Settings::load_from_paths_with_previous(&target, Some(&previous), &path_list.legacy).expect("migrate previous canonical settings");
+        assert_eq!(error, None);
+        assert_eq!(loaded, settings);
+        assert_eq!(fs::read(&target).expect("read migrated settings"), source);
+        assert_eq!(fs::read(&previous).expect("previous settings remain"), source);
+        let mut current = settings.clone();
+        current.editor.font_size = 15.0;
+        current.save_to_path(&target).expect("write current canonical settings");
+        let (loaded, error) = Settings::load_from_paths_with_previous(&target, Some(&previous), &path_list.legacy).expect("load current settings");
+        assert_eq!(error, None);
+        assert_eq!(loaded.editor.font_size, 15.0);
+        assert_eq!(fs::read(&previous).expect("previous settings remain"), source);
+    }
+    #[test]
+    fn invalid_previous_canonical_configuration_does_not_fall_back_or_write() {
+        let path_list = TestPaths::new();
+        let previous = path_list.home.join("previous/config.json");
+        let target = path_list.home.join("appdata/Grove/config.json");
+        let invalid = br#"{"editor":{"font_family":"Keep me","font_size":2}}"#;
+        write_fixture(&previous, invalid);
+        let legacy = br#"{"editor":{"fontFamily":"Legacy family","fontSize":20}}"#;
+        write_fixture(&path_list.legacy, legacy);
+        let error = Settings::load_from_paths_with_previous(&target, Some(&previous), &path_list.legacy).expect_err("invalid previous settings must surface");
+        assert!(error.contains(&previous.display().to_string()));
+        assert!(!target.exists());
+        assert_eq!(fs::read(&previous).expect("preserved invalid previous settings"), invalid);
+        assert_eq!(fs::read(&path_list.legacy).expect("untouched legacy settings"), legacy);
+    }
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_appdata_path_requires_an_absolute_base() {
+        let home = Path::new(r"C:\Users\Example");
+        let appdata = Path::new(r"C:\Users\Example\AppData\Roaming");
+        assert_eq!(config_path_for_appdata(Some(appdata), home), appdata.join("Grove").join("config.json"));
+        assert_eq!(config_path_for_appdata(Some(Path::new("relative")), home), config_path_for_home(home));
+        assert_eq!(config_path_for_appdata(None, home), config_path_for_home(home));
     }
     #[test]
     fn missing_configuration_uses_defaults_without_creating_files() {
