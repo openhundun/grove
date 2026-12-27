@@ -123,7 +123,7 @@ enum CandidateOutcome {
 
 pub fn discover(root: &Path) -> Result<WorkspaceSnapshot, String> {
     let root = canonicalize_path(root).map_err(|error| error.to_string())?;
-    let ignored_path_list = ignored_directories(&root);
+    let mut ignored_path_list = ignored_directories(&root);
     let (candidate_list, mut warning_list) = fs::repository_candidates(&root, &ignored_path_list)?;
     let common_result_list = parallel_map(&candidate_list, |candidate| {
         line(candidate, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).and_then(|common| fs::within(&root, &PathBuf::from(common)))
@@ -198,6 +198,7 @@ pub fn discover(root: &Path) -> Result<WorkspaceSnapshot, String> {
                                 worktree.upstream = state.upstream;
                                 worktree.ahead = state.ahead;
                                 worktree.behind = state.behind;
+                                ignored_path_list.extend(state.ignored_path_list);
                             }
                             Err(error) => warning_list.push(format!("{}: {error}", worktree.path.display())),
                         }
@@ -209,6 +210,8 @@ pub fn discover(root: &Path) -> Result<WorkspaceSnapshot, String> {
     }
     let mut repository_list: Vec<_> = repository_map.into_values().collect();
     repository_list.sort_by(|left, right| right.workspace_root.cmp(&left.workspace_root).then(left.name.cmp(&right.name)));
+    ignored_path_list.sort();
+    ignored_path_list.dedup();
     Ok(WorkspaceSnapshot { root, ignored_path_list, repository_list, warning_list })
 }
 
@@ -257,12 +260,13 @@ struct WorktreeState {
     ahead: Option<usize>,
     behind: Option<usize>,
     dirty: bool,
+    ignored_path_list: Vec<PathBuf>,
 }
 
 /// Reads a checkout's porcelain branch header: upstream, ahead/behind and whether anything is uncommitted.
 fn read_worktree_state(path: &Path) -> Result<WorktreeState, String> {
-    let raw = run(path, &["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "-z"])?;
-    let mut state = WorktreeState { upstream: None, ahead: None, behind: None, dirty: false };
+    let raw = run(path, &["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignored=matching", "-z"])?;
+    let mut state = WorktreeState { upstream: None, ahead: None, behind: None, dirty: false, ignored_path_list: Vec::new() };
     for field in raw.split(|byte| *byte == 0).filter(|field| !field.is_empty()) {
         if let Some(value) = field.strip_prefix(b"# branch.upstream ") {
             state.upstream = Some(String::from_utf8_lossy(value).into_owned());
@@ -275,6 +279,14 @@ fn read_worktree_state(path: &Path) -> Result<WorktreeState, String> {
             state.behind = part_iter.next().and_then(|value| value.trim_start_matches('-').parse().ok());
             continue;
         }
+        if let Some(value) = field.strip_prefix(b"! ") {
+            let value = value.strip_suffix(b"/").unwrap_or(value);
+            let entry = path_from_git_bytes(value);
+            if fs::relative(&entry).is_ok() {
+                state.ignored_path_list.push(path.join(entry.components().collect::<PathBuf>()));
+            }
+            continue;
+        }
         if !field.starts_with(b"# ") {
             state.dirty = true;
         }
@@ -282,10 +294,28 @@ fn read_worktree_state(path: &Path) -> Result<WorktreeState, String> {
     Ok(state)
 }
 
+fn nested_repository_paths(worktree: &Path, change_list: &[FileChange]) -> Vec<PathBuf> {
+    let mut repository_path_list = Vec::new();
+    for change in change_list.iter().filter(|change| change.status == '?') {
+        if fs::relative(&change.path).is_err() {
+            continue;
+        }
+        let relative_path: PathBuf = change.path.components().collect();
+        if worktree.join(&relative_path).join(".git").exists() {
+            repository_path_list.push(relative_path);
+        }
+    }
+    repository_path_list.sort();
+    repository_path_list.dedup();
+    repository_path_list
+}
+
 pub fn worktree(root: &Path, path: &Path) -> Result<WorktreeData, String> {
     let path = fs::within(root, path)?;
     let raw = run(&path, &["status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"])?;
     let mut data = parse_status(&raw, path.clone())?;
+    let nested_repository_list = nested_repository_paths(&path, &data.unstaged_list);
+    data.unstaged_list.retain(|change| !nested_repository_list.contains(&change.path));
     if let Some(head) = data.head.clone() {
         data.commit_list = cached_worktree_commits(&path, &head)?;
         data.base_ref_list = comparison_base_list(&path, data.branch.as_deref())?;
@@ -299,7 +329,9 @@ pub fn worktree(root: &Path, path: &Path) -> Result<WorktreeData, String> {
         .split(|byte| *byte == 0)
         .filter(|field| !field.is_empty())
         .map(path_from_git_bytes)
-        .filter(|file| fs::relative(file).is_ok() && !deleted_set.contains(file.as_path()) && path_set.insert(file.clone()))
+        .filter(|file| {
+            fs::relative(file).is_ok() && !nested_repository_list.iter().any(|repository| file.starts_with(repository)) && !deleted_set.contains(file.as_path()) && path_set.insert(file.clone())
+        })
         .collect();
     data.file_list.sort();
     apply_numstat(&mut data.unstaged_list, &run(&path, &["diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--numstat", "-z"])?);
@@ -685,7 +717,9 @@ pub fn history(root: &Path, path: &Path, revision: Revision) -> Result<HistoryDa
         Revision::Unstaged | Revision::Staged => {
             let raw = run(&path, &["status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"])?;
             let data = parse_status(&raw, path.clone())?;
+            let nested_repository_list = nested_repository_paths(&path, &data.unstaged_list);
             let mut file_list = if revision == Revision::Staged { data.staged_list } else { data.unstaged_list };
+            file_list.retain(|change| !nested_repository_list.contains(&change.path));
             let mut argument_list = diff_arguments(&path, &revision)?;
             argument_list.extend(["--numstat".into(), "-z".into(), "--".into()]);
             apply_numstat(&mut file_list, &dynamic(&path, &argument_list, &[])?);

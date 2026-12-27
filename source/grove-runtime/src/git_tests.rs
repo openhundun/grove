@@ -571,6 +571,31 @@ fn deleted_working_tree_paths_leave_the_file_list() {
 }
 
 #[test]
+fn worktree_and_unstaged_history_exclude_untracked_nested_repositories() {
+    let fixture = GitFixture::new();
+    fixture.write("tracked.txt", "tracked\n");
+    fixture.commit("root");
+    fixture.write("plain.txt", "plain\n");
+    std::fs::create_dir_all(fixture.path.join("plain-dir")).unwrap();
+    fixture.write("plain-dir/file.txt", "plain dir\n");
+    fixture.git(&["init", "--quiet", "--initial-branch=main", "--template=", "nested"]);
+    fixture.write("nested/file.txt", "nested\n");
+    let data = worktree(&fixture.path, &fixture.path).unwrap();
+    assert!(data.unstaged_list.iter().any(|change| change.path == Path::new("plain.txt") && change.status == '?'));
+    assert!(data.unstaged_list.iter().any(|change| change.path == Path::new("plain-dir/file.txt") && change.status == '?'));
+    assert!(!data.unstaged_list.iter().any(|change| change.path == Path::new("nested") || change.path.starts_with("nested")));
+    assert!(data.file_list.contains(&PathBuf::from("plain.txt")));
+    assert!(data.file_list.contains(&PathBuf::from("plain-dir/file.txt")));
+    assert!(!data.file_list.iter().any(|file| file == Path::new("nested") || file.starts_with("nested")));
+    let unstaged = history(&fixture.path, &fixture.path, Revision::Unstaged).unwrap();
+    assert!(unstaged.file_list.iter().any(|change| change.path == Path::new("plain.txt")));
+    assert!(unstaged.file_list.iter().any(|change| change.path == Path::new("plain-dir/file.txt")));
+    assert!(!unstaged.file_list.iter().any(|change| change.path == Path::new("nested") || change.path.starts_with("nested")));
+    let staged = history(&fixture.path, &fixture.path, Revision::Staged).unwrap();
+    assert!(!staged.file_list.iter().any(|change| change.path == Path::new("nested") || change.path.starts_with("nested")));
+}
+
+#[test]
 fn parallel_probe_results_preserve_input_order() {
     let item_list: Vec<usize> = (0..32).collect();
     let result_list = parallel_map(&item_list, |item| *item * *item);
@@ -620,6 +645,28 @@ fn discovery_prunes_git_ignored_directories() {
     assert_eq!(workspace.ignored_path_list, expected);
     assert_eq!(workspace.repository_list.len(), 1);
     assert_eq!(workspace.repository_list[0].common_dir, root.join(".git"));
+    assert!(workspace.warning_list.is_empty(), "{:?}", workspace.warning_list);
+}
+
+#[test]
+fn discovery_collects_ignored_paths_from_nested_repositories() {
+    let fixture = GitFixture::new();
+    fixture.write(".gitignore", "root-ignored/\n");
+    fixture.write("tracked.txt", "tracked\n");
+    fixture.git(&["init", "--quiet", "--initial-branch=main", "--template=", "nested"]);
+    fixture.write("nested/.gitignore", "nested-ignored/\n");
+    std::fs::create_dir_all(fixture.path.join("root-ignored")).unwrap();
+    fixture.write("root-ignored/file.txt", "root ignored\n");
+    std::fs::create_dir_all(fixture.path.join("nested/nested-ignored")).unwrap();
+    fixture.write("nested/nested-ignored/file.txt", "nested ignored\n");
+    fixture.git(&["-C", "nested", "add", ".gitignore"]);
+    fixture.git(&["-C", "nested", "commit", "--quiet", "--message", "nested"]);
+    fixture.commit("root");
+    let root = grove_platform::canonicalize_path(&fixture.path).unwrap();
+    let workspace = discover(&fixture.path).unwrap();
+    assert_eq!(workspace.ignored_path_list, vec![root.join("nested/nested-ignored"), root.join("root-ignored")]);
+    assert_eq!(workspace.repository_list.len(), 2);
+    assert!(workspace.repository_list.iter().all(|repository| repository.worktree_list.iter().all(|worktree| !worktree.dirty)));
     assert!(workspace.warning_list.is_empty(), "{:?}", workspace.warning_list);
 }
 
