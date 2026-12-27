@@ -256,6 +256,8 @@ fn parse_worktrees(byte_list: &[u8]) -> Vec<WorktreeSnapshot> {
 
 /// One checkout's cleanliness and distance to its upstream, from Git's own branch header.
 struct WorktreeState {
+    branch: Option<String>,
+    head: Option<String>,
     upstream: Option<String>,
     ahead: Option<usize>,
     behind: Option<usize>,
@@ -263,11 +265,41 @@ struct WorktreeState {
     ignored_path_list: Vec<PathBuf>,
 }
 
-/// Reads a checkout's porcelain branch header: upstream, ahead/behind and whether anything is uncommitted.
+/// Reads a checkout's porcelain branch header: branch, head, upstream, ahead/behind and cleanliness.
 fn read_worktree_state(path: &Path) -> Result<WorktreeState, String> {
     let raw = run(path, &["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignored=matching", "-z"])?;
-    let mut state = WorktreeState { upstream: None, ahead: None, behind: None, dirty: false, ignored_path_list: Vec::new() };
+    parse_worktree_state(path, &raw)
+}
+
+/// Reads only the branch and cleanliness state used by targeted badge refreshes.
+fn read_worktree_status(path: &Path) -> Result<WorktreeState, String> {
+    let raw = run(path, &["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "-z"])?;
+    parse_worktree_state(path, &raw)
+}
+
+fn parse_worktree_state(path: &Path, raw: &[u8]) -> Result<WorktreeState, String> {
+    let mut state = WorktreeState {
+        branch: None,
+        head: None,
+        upstream: None,
+        ahead: None,
+        behind: None,
+        dirty: false,
+        ignored_path_list: Vec::new(),
+    };
     for field in raw.split(|byte| *byte == 0).filter(|field| !field.is_empty()) {
+        if let Some(value) = field.strip_prefix(b"# branch.oid ") {
+            if value != b"(initial)" {
+                state.head = Some(String::from_utf8_lossy(value).into_owned());
+            }
+            continue;
+        }
+        if let Some(value) = field.strip_prefix(b"# branch.head ") {
+            if value != b"(detached)" {
+                state.branch = Some(String::from_utf8_lossy(value).into_owned());
+            }
+            continue;
+        }
         if let Some(value) = field.strip_prefix(b"# branch.upstream ") {
             state.upstream = Some(String::from_utf8_lossy(value).into_owned());
             continue;
@@ -292,6 +324,32 @@ fn read_worktree_state(path: &Path) -> Result<WorktreeState, String> {
         }
     }
     Ok(state)
+}
+
+/// Re-reads branch and cleanliness for the named checkouts only, for targeted Git-refresh updates.
+pub fn worktree_states(root: &Path, path_list: &[PathBuf]) -> Result<Vec<WorktreeSnapshot>, String> {
+    let root = canonicalize_path(root).map_err(|error| error.to_string())?;
+    let state_list: Vec<Result<(PathBuf, WorktreeState), String>> = parallel_map(path_list, |path| {
+        let path = fs::within(&root, path)?;
+        let state = read_worktree_status(&path)?;
+        Ok((path, state))
+    });
+    let mut snapshot_list = Vec::with_capacity(state_list.len());
+    for result in state_list {
+        let (path, state) = result?;
+        snapshot_list.push(WorktreeSnapshot {
+            path,
+            primary: false,
+            branch: state.branch,
+            head: state.head,
+            locked: false,
+            ahead: state.ahead,
+            behind: state.behind,
+            upstream: state.upstream,
+            dirty: state.dirty,
+        });
+    }
+    Ok(snapshot_list)
 }
 
 fn nested_repository_paths(worktree: &Path, change_list: &[FileChange]) -> Vec<PathBuf> {

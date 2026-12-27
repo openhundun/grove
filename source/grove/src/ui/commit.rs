@@ -34,8 +34,8 @@ const DELETIONS_COLOR: u32 = 0xcf222e;
 /// Every row draws the same grid: the graph lane, the author, the date, then the elastic subject
 /// and the two line-count columns. Trailing columns are as wide as their widest value in the
 /// list, so the table spends no more room than its data needs while every row stays aligned.
-#[derive(Clone, Copy)]
-struct TableColumns {
+#[derive(Clone, Copy, Default)]
+pub(super) struct TableColumns {
     graph: f32,
     graph_span: usize,
     author: f32,
@@ -44,9 +44,26 @@ struct TableColumns {
     deletions: f32,
 }
 
+/// One row in the virtualized commit list: an uncommitted change row or a loaded commit.
+#[derive(Clone, Copy)]
+enum CommitRow {
+    Unstaged,
+    Staged,
+    Commit { index: usize, head_connection: bool },
+}
+
 impl Grove {
+    /// The fixed height every row in the commit list shares, so the virtual list can lay out rows without measuring them individually.
+    fn commit_row_height(&self) -> f32 {
+        let typography = &self.settings.commits;
+        (typography.font_size * typography.leading()).max(MIN_ROW_HEIGHT - 2.).max(14.) + 2.
+    }
+
     /// Sizes the trailing columns from their widest value; the subject takes what remains.
     fn table_columns(&self, window: &Window, data: &WorktreeData) -> TableColumns {
+        if let Some(columns) = self.view().commit_columns.borrow().as_ref().copied() {
+            return columns;
+        }
         let typography = &self.settings.commits;
         let numeric = &self.settings.editor;
         let (size, weight) = (typography.font_size, typography.font_weight);
@@ -75,7 +92,7 @@ impl Grove {
         let additions_width = text_width(window, &format!("+{additions}"), &numeric.font_family, size, weight).max(text_width(window, "—", &numeric.font_family, size, weight));
         let deletions_width = text_width(window, &format!("−{deletions}"), &numeric.font_family, size, weight).max(text_width(window, "—", &numeric.font_family, size, weight));
         let graph_span = self.view().graph_list.iter().map(|row| row.width).max().unwrap_or(1).max(1);
-        TableColumns {
+        let columns = TableColumns {
             graph: graph_span as f32 * GRAPH_LANE_WIDTH,
             graph_span,
             author: (author_width + AVATAR_SIZE + AVATAR_GAP).min(AUTHOR_MAX_WIDTH + AVATAR_SIZE + AVATAR_GAP),
@@ -86,7 +103,9 @@ impl Grove {
             },
             additions: additions_width,
             deletions: deletions_width,
-        }
+        };
+        *self.view().commit_columns.borrow_mut() = Some(columns);
+        columns
     }
 
     /// A special commit row (unstaged or staged changes) in the same column grid as commits.
@@ -96,6 +115,7 @@ impl Grove {
         selection: HistorySelection,
         label: String,
         index: usize,
+        row_height: f32,
         additions: Option<usize>,
         deletions: Option<usize>,
         columns: TableColumns,
@@ -104,11 +124,11 @@ impl Grove {
     ) -> impl IntoElement {
         let typography = &self.settings.commits;
         let line_height = typography.leading();
-        let row_height = (typography.font_size * line_height).max(MIN_ROW_HEIGHT - 2.).max(14.) + 2.;
         let selected = self.state().history == selection;
         let rail_color = cx.theme().colors.chart[0];
         h_flex()
             .id(("history", index))
+            .w_full()
             .role(Role::ListItem)
             .aria_selected(selected)
             .h(px(row_height))
@@ -145,16 +165,15 @@ impl Grove {
 
     /// One commit row: graph, author, date, subject and line counts, shared by the workspace
     /// history and the comparison range so both scopes look the same.
-    fn commit_row(&self, index: usize, columns: TableColumns, numeric_font: SharedString, head_connection: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn commit_row(&self, index: usize, head_connection: bool, row_height: f32, columns: TableColumns, numeric_font: &SharedString, cx: &mut Context<Self>) -> AnyElement {
         let Some(commit) = self.view().worktree_data.as_ref().and_then(|data| data.commit_list.get(index)) else {
-            return div().into_any_element();
+            return div().h(px(row_height)).w_full().flex_shrink_0().into_any_element();
         };
         let Some(graph) = self.view().graph_list.get(index) else {
-            return div().into_any_element();
+            return div().h(px(row_height)).w_full().flex_shrink_0().into_any_element();
         };
         let typography = &self.settings.commits;
         let line_height = typography.leading();
-        let row_height = (typography.font_size * line_height).max(MIN_ROW_HEIGHT - 2.).max(14.) + 2.;
         let selected = self.state().history == HistorySelection::Commit(index);
         let mut graph = graph.clone();
         if head_connection && index == 0 && !graph.strokes.iter().any(|stroke| stroke.half == Half::Top) {
@@ -163,6 +182,7 @@ impl Grove {
         }
         h_flex()
             .id(("commit", index))
+            .w_full()
             .role(Role::ListItem)
             .aria_selected(selected)
             .h(px(row_height))
@@ -219,10 +239,27 @@ impl Grove {
                     .text_color(rgb(FG))
                     .child(commit.subject.clone()),
             )
-            .child(stat_cell(commit.additions, '+', columns.additions, ADDITIONS_COLOR, &numeric_font))
-            .child(stat_cell(commit.deletions, '−', columns.deletions, DELETIONS_COLOR, &numeric_font))
+            .child(stat_cell(commit.additions, '+', columns.additions, ADDITIONS_COLOR, numeric_font))
+            .child(stat_cell(commit.deletions, '−', columns.deletions, DELETIONS_COLOR, numeric_font))
             .on_click(cx.listener(move |this, _, _, cx| this.select_row(HistorySelection::Commit(index), cx)))
             .into_any_element()
+    }
+
+    /// Renders one visible row of the commit list for the virtual list processor.
+    fn render_commit_row(&self, row: CommitRow, row_height: f32, columns: TableColumns, numeric_font: &SharedString, cx: &mut Context<Self>) -> AnyElement {
+        match row {
+            CommitRow::Unstaged => {
+                let (additions, deletions) = self.view().worktree_data.as_ref().map(|data| list_totals(&data.unstaged_list)).unwrap_or((None, None));
+                self.history_row(HistorySelection::Unstaged, "UNSTAGED".into(), 0, row_height, additions, deletions, columns, numeric_font, cx)
+                    .into_any_element()
+            }
+            CommitRow::Staged => {
+                let (additions, deletions) = self.view().worktree_data.as_ref().map(|data| list_totals(&data.staged_list)).unwrap_or((None, None));
+                self.history_row(HistorySelection::Staged, "STAGED".into(), 1, row_height, additions, deletions, columns, numeric_font, cx)
+                    .into_any_element()
+            }
+            CommitRow::Commit { index, head_connection } => self.commit_row(index, head_connection, row_height, columns, numeric_font, cx),
+        }
     }
 
     /// The read-only source box: the checked-out branch of this panel's worktree.
@@ -443,59 +480,43 @@ impl Grove {
         self.select_history(HistorySelection::Unstaged, cx);
     }
 
-    /// Rows of the comparison scope: the uncommitted rows a PR would carry, and the commits the
-    /// branch adds on top of its base.
-    #[allow(clippy::too_many_arguments)]
-    fn comparison_rows(
-        &self,
-        mut body: gpui::Stateful<gpui::Div>,
-        data: &WorktreeData,
-        filtering: bool,
-        pattern: Option<&Result<regex::Regex, regex::Error>>,
-        columns: TableColumns,
-        numeric_font: &SharedString,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    /// The comparison scope rows: the uncommitted rows a PR would carry, and the commits the branch adds on top of its base. Returns the rows and the notice shown above the list.
+    fn comparison_rows(&self, data: &WorktreeData, filtering: bool, pattern: Option<&Result<regex::Regex, regex::Error>>) -> (Vec<CommitRow>, Option<&'static str>) {
+        let mut row_list = Vec::new();
+        let mut notice = None;
         if self.view().compare_range.is_none() {
-            let notice = if data.base_ref_list.is_empty() {
+            notice = Some(if data.base_ref_list.is_empty() {
                 "No target branch to compare against. Create a branch or fetch a remote first."
             } else if self.view().loading {
                 "Reading comparison…"
             } else {
                 "This target has no merge base with HEAD; select another branch."
-            };
-            body = body.child(self.notice(notice));
+            });
         }
         if !filtering {
-            let (unstaged_additions, unstaged_deletions) = list_totals(&data.unstaged_list);
-            let (staged_additions, staged_deletions) = list_totals(&data.staged_list);
-            body = body
-                .child(self.history_row(HistorySelection::Unstaged, "UNSTAGED".into(), 0, unstaged_additions, unstaged_deletions, columns, numeric_font, cx))
-                .child(self.history_row(HistorySelection::Staged, "STAGED".into(), 1, staged_additions, staged_deletions, columns, numeric_font, cx));
+            row_list.push(CommitRow::Unstaged);
+            row_list.push(CommitRow::Staged);
         }
         let Some(range) = &self.view().compare_range else {
-            return body;
+            return (row_list, notice);
         };
+        let index_map: HashMap<&str, usize> = data.commit_list.iter().enumerate().map(|(index, commit)| (commit.oid.as_str(), index)).collect();
         let mut match_count = 0;
         for commit in &range.commit_list {
-            if filtering
-                && !pattern
-                    .and_then(|result| result.as_ref().ok())
-                    .is_some_and(|re| re.is_match(&commit.subject) || re.is_match(&commit.author) || re.is_match(&commit.oid))
-            {
+            if filtering && !commit_matches(pattern, commit) {
                 continue;
             }
             // The range is rendered from the loaded history so its graph row and selection match.
-            let Some(index) = data.commit_list.iter().position(|candidate| candidate.oid == commit.oid) else {
+            let Some(index) = index_map.get(commit.oid.as_str()).copied() else {
                 continue;
             };
             match_count += 1;
-            body = body.child(self.commit_row(index, columns, numeric_font.clone(), !filtering, cx));
+            row_list.push(CommitRow::Commit { index, head_connection: !filtering });
         }
         if filtering && match_count == 0 {
-            body = body.child(self.notice("No commits match this search"));
+            notice = Some("No commits match this search");
         }
-        body
+        (row_list, notice)
     }
 
     pub(super) fn commits(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -505,46 +526,64 @@ impl Grove {
                 .child(div().flex_1())
                 .child(self.compare_controls(window, cx))
                 .child(self.refresh_button("refresh-commits", "Refresh worktree history", RefreshTarget::Worktree, cx));
-        let mut body = v_flex().id("commit-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.view().commit_scroll);
         let query = self.state().commit_query.clone();
         let filtering = !query.is_empty();
         let pattern = filtering.then(|| regex::RegexBuilder::new(&query).case_insensitive(true).build());
-        let mut body_has_row = false;
-        if let Some(data) = &self.view().worktree_data {
-            let columns = self.table_columns(window, data);
-            // Numeric columns use the fixed-width editor face so they align row to row.
-            let numeric_font = self.settings.editor.font_family.clone();
-            if comparing {
-                body = self.comparison_rows(body, data, filtering, pattern.as_ref(), columns, &numeric_font, cx);
-            } else {
-                if !filtering {
-                    let (unstaged_additions, unstaged_deletions) = list_totals(&data.unstaged_list);
-                    let (staged_additions, staged_deletions) = list_totals(&data.staged_list);
-                    body = body
-                        .child(self.history_row(HistorySelection::Unstaged, "UNSTAGED".into(), 0, unstaged_additions, unstaged_deletions, columns, &numeric_font, cx))
-                        .child(self.history_row(HistorySelection::Staged, "STAGED".into(), 1, staged_additions, staged_deletions, columns, &numeric_font, cx));
-                }
-                for (index, commit) in data.commit_list.iter().enumerate() {
-                    if filtering
-                        && !pattern
-                            .as_ref()
-                            .and_then(|result| result.as_ref().ok())
-                            .is_some_and(|re| re.is_match(&commit.subject) || re.is_match(&commit.author) || re.is_match(&commit.oid))
-                    {
-                        continue;
+        let (row_list, notice, columns) = match &self.view().worktree_data {
+            Some(data) => {
+                let columns = self.table_columns(window, data);
+                let (row_list, notice) = if comparing {
+                    self.comparison_rows(data, filtering, pattern.as_ref())
+                } else {
+                    let mut row_list = Vec::new();
+                    if !filtering {
+                        row_list.push(CommitRow::Unstaged);
+                        row_list.push(CommitRow::Staged);
                     }
-                    body_has_row = true;
-                    body = body.child(self.commit_row(index, columns, numeric_font.clone(), !filtering, cx));
-                }
-                if data.commit_list.is_empty() {
-                    body = body.child(self.notice("No commits on this worktree (unborn HEAD)"));
-                } else if filtering && !body_has_row {
-                    body = body.child(self.notice("No commits match this search"));
-                }
+                    let mut body_has_row = false;
+                    for (index, commit) in data.commit_list.iter().enumerate() {
+                        if filtering && !commit_matches(pattern.as_ref(), commit) {
+                            continue;
+                        }
+                        body_has_row = true;
+                        row_list.push(CommitRow::Commit { index, head_connection: !filtering });
+                    }
+                    let notice = if data.commit_list.is_empty() {
+                        Some("No commits on this worktree (unborn HEAD)")
+                    } else if filtering && !body_has_row {
+                        Some("No commits match this search")
+                    } else {
+                        None
+                    };
+                    (row_list, notice)
+                };
+                (row_list, notice, columns)
             }
-        } else {
-            body = body.child(self.notice("Select a worktree to read its history"));
+            None => (Vec::new(), Some("Select a worktree to read its history"), TableColumns::default()),
+        };
+        // Numeric columns use the fixed-width editor face so they align row to row.
+        let numeric_font = self.settings.editor.font_family.clone();
+        let row_height = self.commit_row_height();
+        let row_count = row_list.len();
+        let list = gpui::uniform_list(
+            "commit-list",
+            row_count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                let mut items = Vec::with_capacity(range.end.saturating_sub(range.start));
+                for row in &row_list[range] {
+                    items.push(this.render_commit_row(*row, row_height, columns, &numeric_font, cx));
+                }
+                items
+            }),
+        )
+        .track_scroll(&self.view().commit_scroll)
+        .flex_1()
+        .min_h_0();
+        let mut body = v_flex().flex_1().min_h_0();
+        if let Some(notice) = notice {
+            body = body.child(self.notice(notice));
         }
+        body = body.child(list);
         v_flex().size_full().child(head).child(self.search_bar(SearchPanel::Commits, cx)).child(body)
     }
 }
@@ -675,6 +714,13 @@ fn compare_box(label: impl Into<SharedString>, chevron: bool, muted: bool, width
 pub(super) fn graph_rows(commit_list: &[grove_core::data::CommitSummary]) -> Vec<ely_git::GraphRow> {
     let parent_list: Vec<Vec<&str>> = commit_list.iter().map(|commit| commit.parent_list.iter().map(String::as_str).collect()).collect();
     ely_git::lanes(commit_list.iter().zip(&parent_list).map(|(commit, parents)| (commit.oid.as_str(), parents.as_slice())))
+}
+
+/// Whether a commit matches the active search query; a query that fails to compile matches none.
+fn commit_matches(pattern: Option<&Result<regex::Regex, regex::Error>>, commit: &grove_core::data::CommitSummary) -> bool {
+    pattern
+        .and_then(|result| result.as_ref().ok())
+        .is_some_and(|re| re.is_match(&commit.subject) || re.is_match(&commit.author) || re.is_match(&commit.oid))
 }
 
 /// A compact initials avatar for one author, kept inside the commit row height.

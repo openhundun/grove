@@ -977,6 +977,31 @@ fn svg_images_read_dimensions_from_attributes_and_view_box() {
 }
 
 #[test]
+fn worktree_states_refreshes_only_requested_checkouts() {
+    let fixture = GitFixture::new();
+    fixture.write("tracked.txt", "tracked\n");
+    let base = fixture.commit("root");
+    fixture.git(&["worktree", "add", "--quiet", "-b", "feature", "feature"]);
+    let root = grove_platform::canonicalize_path(&fixture.path).unwrap();
+    let feature = grove_platform::canonicalize_path(&fixture.path.join("feature")).unwrap();
+    fixture.write("root-dirty.txt", "dirty\n");
+    std::fs::write(feature.join("feature-dirty.txt"), "dirty\n").unwrap();
+    let snapshot_list = worktree_states(&root, std::slice::from_ref(&feature)).unwrap();
+    assert_eq!(snapshot_list.len(), 1);
+    let feature_state = &snapshot_list[0];
+    assert_eq!(feature_state.path, feature);
+    assert_eq!(feature_state.branch.as_deref(), Some("feature"));
+    assert_eq!(feature_state.head.as_deref(), Some(base.as_str()));
+    assert!(!feature_state.primary && !feature_state.locked);
+    assert!(feature_state.dirty);
+    assert_eq!((feature_state.ahead, feature_state.behind, feature_state.upstream.as_deref()), (None, None, None));
+    std::fs::remove_file(feature.join("feature-dirty.txt")).unwrap();
+    let clean_list = worktree_states(&root, &[feature]).unwrap();
+    assert!(!clean_list[0].dirty);
+    assert!(worktree_states(&root, &[PathBuf::from("/")]).is_err());
+}
+
+#[test]
 fn svg_images_over_the_pixel_limit_are_unavailable() {
     let fixture = GitFixture::new();
     fixture.write("huge.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"5000\" height=\"5000\"></svg>");

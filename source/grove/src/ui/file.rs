@@ -218,6 +218,14 @@ impl<'a> Iterator for FileTreeRows<'a> {
     }
 }
 
+/// One row in the virtualized Files/Changes list. Keeping entries lightweight lets
+/// uniform_list look up the current tree and history data only for visible rows.
+#[derive(Clone, Copy)]
+enum FileListEntry {
+    CommitMessage,
+    Node { node_index: usize, next_depth: Option<usize> },
+}
+
 impl Grove {
     pub(super) fn files(&self, cx: &mut Context<Self>) -> AnyElement {
         let workspace = self.active;
@@ -225,19 +233,7 @@ impl Grove {
         let panel = if is_files { &self.state().files_panel } else { &self.state().changes_panel };
         let tree = panel.tree;
         let file_tree = if is_files { &self.view().files_tree } else { &self.view().changes_tree };
-        let typography = if is_files { &self.settings.files } else { &self.settings.changes };
-        let indent_size = if is_files {
-            self.settings.file_panel.indent_size
-        } else {
-            self.settings.changes_panel.indent_size
-        };
-        let row_height = typography.row_height().max(ROW);
         let (title, panel_name) = if is_files { ("FILE", "Files") } else { ("CHANGE", "Changes") };
-        let branch = self
-            .view()
-            .worktree()
-            .map(|worktree| worktree.label())
-            .or_else(|| self.view().worktree_data.as_ref().and_then(|data| data.branch.clone()));
         let head = self.chrome(title).child(div().flex_1()).child(
             h_flex()
                 .tab_group()
@@ -281,17 +277,78 @@ impl Grove {
                     cx,
                 )),
         );
-        let mut row_list = Vec::new();
+        let mut entry_list = Vec::new();
         if !is_files && matches!(self.state().history, HistorySelection::Commit(_)) && panel.matches_query("COMMIT_MSG") {
             // Commit messages are virtual files and share the ordinary file-row presentation.
-            row_list.push(
-                ListItem::new("commit-message")
+            entry_list.push(FileListEntry::CommitMessage);
+        }
+        let mut row_iter = file_tree.rows(panel).peekable();
+        while let Some((node_index, _)) = row_iter.next() {
+            let next_depth = row_iter.peek().map(|(_, node)| node.depth);
+            entry_list.push(FileListEntry::Node { node_index, next_depth });
+        }
+        let body = if entry_list.is_empty() {
+            self.notice(if self.view().loading {
+                "Reading files…"
+            } else if !panel.query.is_empty() {
+                "No files match this search"
+            } else {
+                "No files in this selection"
+            })
+        } else {
+            let item_count = entry_list.len();
+            let item_list = cx.processor(move |this, range: Range<usize>, _window, cx| {
+                range
+                    .map(|position| {
+                        let entry = entry_list[position];
+                        this.file_list_row(workspace, is_files, entry, cx)
+                    })
+                    .collect::<Vec<AnyElement>>()
+            });
+            uniform_list("files-rows", item_count, item_list).track_scroll(&self.view().file_scroll).size_full().into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .child(head)
+            .child(self.search_bar(if is_files { SearchPanel::Files } else { SearchPanel::Changes }, cx))
+            .child(
+                v_flex()
+                    .id("files-list")
+                    .role(if tree { Role::Tree } else { Role::ListBox })
+                    .aria_label(panel_name)
+                    .tab_group()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    fn file_list_row(&self, workspace: usize, is_files: bool, entry: FileListEntry, cx: &mut Context<Self>) -> AnyElement {
+        let view = self.view();
+        let panel = if is_files { &view.state.files_panel } else { &view.state.changes_panel };
+        let tree = panel.tree;
+        let file_tree = if is_files { &view.files_tree } else { &view.changes_tree };
+        let typography = if is_files { &self.settings.files } else { &self.settings.changes };
+        let indent_size = if is_files {
+            self.settings.file_panel.indent_size
+        } else {
+            self.settings.changes_panel.indent_size
+        };
+        let row_height = typography.row_height().max(ROW);
+        let (node_index, next_depth) = match entry {
+            FileListEntry::CommitMessage => {
+                // Commit messages are virtual files and share the ordinary file-row presentation.
+                let selected = view.state.file == FileSelection::Message;
+                return ListItem::new("commit-message")
+                    .w_full()
                     .accessibility_label("COMMIT_MSG")
                     .role(if tree { Role::TreeItem } else { Role::ListBoxOption })
                     .aria_level(1)
-                    .aria_selected(self.state().file == FileSelection::Message)
+                    .aria_selected(selected)
                     .tab_index(0)
-                    .selected(self.state().file == FileSelection::Message)
+                    .selected(selected)
                     .h(px(row_height))
                     .flex_shrink_0()
                     .pl(px(SPACE_2))
@@ -300,7 +357,7 @@ impl Grove {
                     .rounded_none()
                     .overflow_hidden()
                     .border_l_2()
-                    .border_color(rgb(if self.state().file == FileSelection::Message { ACCENT } else { BG }))
+                    .border_color(rgb(if selected { ACCENT } else { BG }))
                     .child(
                         h_flex()
                             .w_full()
@@ -322,229 +379,198 @@ impl Grove {
                             cx.notify();
                         }
                     }))
-                    .into_any_element(),
-            );
-        }
-        let row_entry_list: Vec<(usize, &FileTreeNode)> = file_tree.rows(panel).collect();
-        for (position, (node_index, node)) in row_entry_list.iter().enumerate() {
-            let (node_index, node) = (*node_index, *node);
-            let next_depth = row_entry_list.get(position + 1).map(|(_, next)| next.depth);
-            // Row-local icon grid: 2px selection border + 8px inset + icon centre.
-            let icon_centre = |level: usize| SELECTION_BAR + SPACE_2 + level as f32 * indent_size + ICON_SM / 2.;
-            let guide_list: Vec<f32> = (0..node.depth).map(icon_centre).collect();
-            let stub_x = matches!(node.kind, FileTreeNodeKind::Directory { .. })
-                .then(|| next_depth.filter(|next| *next > node.depth))
-                .flatten()
-                .map(|_| icon_centre(node.depth));
-            let guide = if tree {
-                tree_guide(guide_list, stub_x, SELECTION_BAR + SPACE_2 + node.depth as f32 * indent_size, row_height)
-            } else {
-                div().into_any_element()
-            };
-            match node.kind {
-                FileTreeNodeKind::Directory { .. } => {
-                    let collapsed = node.is_collapsed(&file_tree.scope, panel);
-                    let absolute_path = file_tree.scope.join(&node.path);
-                    let file_name = Some(absolute_path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| node.name.to_string()));
-                    let dir_menu = grouped_menu([
-                        navigation_copy_items(&file_tree.scope, &self.view().root, &absolute_path, file_name),
-                        navigation_branch_group(branch.clone()),
-                        vec![
-                            MenuItem::new("Open in Files").on_click({
-                                let owner = cx.weak_entity();
-                                let path = absolute_path.clone();
-                                move |window, cx| {
-                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), true, window, cx));
-                                }
-                            }),
-                            MenuItem::new("Open in Changes").on_click({
-                                let owner = cx.weak_entity();
-                                let path = absolute_path.clone();
-                                move |window, cx| {
-                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), false, window, cx));
-                                }
-                            }),
-                            MenuItem::new("Open in Terminal").on_click({
-                                let owner = cx.weak_entity();
-                                let path = absolute_path.clone();
-                                move |window, cx| {
-                                    let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
-                                }
-                            }),
-                        ],
-                        navigation_reveal_group(&absolute_path),
-                    ]);
-                    row_list.push(
-                        ContextMenu::new(("dir-menu", node_index), dir_menu)
-                            .w_full()
-                            .flex_shrink_0()
-                            .child(
-                                div().w_full().flex_shrink_0().child(
-                                    ListItem::new(("dir", node_index))
-                                        .accessibility_label(node.display.clone())
-                                        .role(Role::TreeItem)
-                                        .aria_level(node.depth + 1)
-                                        .aria_expanded(!collapsed)
-                                        .tab_index(0)
-                                        .h(px(row_height))
-                                        .flex_shrink_0()
-                                        .pl(px(SPACE_2 + node.depth as f32 * indent_size))
-                                        .pr(px(SPACE_2))
-                                        .py_0()
-                                        .rounded_none()
-                                        .overflow_hidden()
-                                        .border_l_2()
-                                        .border_color(rgba(0x00000000))
-                                        // Guides sit between the row background and its icons.
-                                        .child(guide)
-                                        .child(
-                                            h_flex()
-                                                .min_w_0()
-                                                .gap(px(SPACE_1))
-                                                .refine_style(&typography.style())
-                                                .child(div().flex_shrink_0().child(icon::folder(!collapsed, ICON_SM)))
-                                                .child(div().flex_shrink_0().whitespace_nowrap().child(node.name.clone())),
-                                        )
-                                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                            // The second event of a double click must not undo the first toggle.
-                                            let single = !matches!(event, ClickEvent::Mouse(mouse) if mouse.down.click_count > 1);
-                                            if single {
-                                                this.fold_directory(workspace, is_files, node_index, None, cx);
-                                            }
-                                        }))
-                                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                            let collapsed = match event.keystroke.key.as_str() {
-                                                "enter" | "space" => None,
-                                                "left" => Some(true),
-                                                "right" => Some(false),
-                                                _ => return,
-                                            };
-                                            this.fold_directory(workspace, is_files, node_index, collapsed, cx);
-                                            cx.stop_propagation();
-                                        })),
-                                ),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                FileTreeNodeKind::File { original_index: index } => {
-                    let selected = if is_files {
-                        self.state().fs_file == index
-                    } else {
-                        self.state().file == FileSelection::File(index)
-                    };
-                    let mut content = h_flex()
-                        .w_full()
-                        .h_full()
-                        .min_w_0()
-                        .gap(px(SPACE_1))
-                        .refine_style(&typography.style())
-                        .child(div().flex_shrink_0().child(icon::file(&node.path, ICON_SM)))
-                        .child(div().flex_shrink_0().whitespace_nowrap().child(if tree { node.name.clone() } else { node.display.clone() }));
-                    if !is_files && let Some(change) = self.view().history_data.as_ref().and_then(|data| data.file_list.get(index)) {
-                        if let Some(additions) = change.additions {
-                            content = content.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(0x1a7f37)).child(format!("+{additions}")));
-                        }
-                        if let Some(deletions) = change.deletions {
-                            content = content.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(0xb42318)).child(format!("−{deletions}")));
-                        }
-                        content = content.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(0x8a4b00)).child(change.status.to_string()));
+                    .into_any_element();
+            }
+            FileListEntry::Node { node_index, next_depth } => (node_index, next_depth),
+        };
+        let Some(node) = file_tree.node_list.get(node_index) else {
+            return div().w_full().h(px(row_height)).flex_shrink_0().into_any_element();
+        };
+        // Row-local icon grid: 2px selection border + 8px inset + icon centre.
+        let icon_centre = |level: usize| SELECTION_BAR + SPACE_2 + level as f32 * indent_size + ICON_SM / 2.;
+        let guide_list: Vec<f32> = (0..node.depth).map(icon_centre).collect();
+        let stub_x = matches!(node.kind, FileTreeNodeKind::Directory { .. })
+            .then(|| next_depth.filter(|next| *next > node.depth))
+            .flatten()
+            .map(|_| icon_centre(node.depth));
+        let guide = if tree {
+            tree_guide(guide_list, stub_x, SELECTION_BAR + SPACE_2 + node.depth as f32 * indent_size, row_height)
+        } else {
+            div().into_any_element()
+        };
+        let branch = view
+            .worktree()
+            .map(|worktree| worktree.label())
+            .or_else(|| view.worktree_data.as_ref().and_then(|data| data.branch.clone()));
+        match node.kind {
+            FileTreeNodeKind::Directory { .. } => {
+                let collapsed = node.is_collapsed(&file_tree.scope, panel);
+                let absolute_path = file_tree.scope.join(&node.path);
+                let file_name = Some(absolute_path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| node.name.to_string()));
+                let dir_menu = grouped_menu([
+                    navigation_copy_items(&file_tree.scope, &view.root, &absolute_path, file_name),
+                    navigation_branch_group(branch.clone()),
+                    vec![
+                        MenuItem::new("Open in Files").on_click({
+                            let owner = cx.weak_entity();
+                            let path = absolute_path.clone();
+                            move |window, cx| {
+                                let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), true, window, cx));
+                            }
+                        }),
+                        MenuItem::new("Open in Changes").on_click({
+                            let owner = cx.weak_entity();
+                            let path = absolute_path.clone();
+                            move |window, cx| {
+                                let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), false, window, cx));
+                            }
+                        }),
+                        MenuItem::new("Open in Terminal").on_click({
+                            let owner = cx.weak_entity();
+                            let path = absolute_path.clone();
+                            move |window, cx| {
+                                let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
+                            }
+                        }),
+                    ],
+                    navigation_reveal_group(&absolute_path),
+                ]);
+                ContextMenu::new(("dir-menu", node_index), dir_menu)
+                    .w_full()
+                    .flex_shrink_0()
+                    .child(
+                        div().w_full().flex_shrink_0().child(
+                            ListItem::new(("dir", node_index))
+                                .accessibility_label(node.display.clone())
+                                .role(Role::TreeItem)
+                                .aria_level(node.depth + 1)
+                                .aria_expanded(!collapsed)
+                                .tab_index(0)
+                                .h(px(row_height))
+                                .flex_shrink_0()
+                                .pl(px(SPACE_2 + node.depth as f32 * indent_size))
+                                .pr(px(SPACE_2))
+                                .py_0()
+                                .rounded_none()
+                                .overflow_hidden()
+                                .border_l_2()
+                                .border_color(rgba(0x00000000))
+                                // Guides sit between the row background and its icons.
+                                .child(guide)
+                                .child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .gap(px(SPACE_1))
+                                        .refine_style(&typography.style())
+                                        .child(div().flex_shrink_0().child(icon::folder(!collapsed, ICON_SM)))
+                                        .child(div().flex_shrink_0().whitespace_nowrap().child(node.name.clone())),
+                                )
+                                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                    // The second event of a double click must not undo the first toggle.
+                                    let single = !matches!(event, ClickEvent::Mouse(mouse) if mouse.down.click_count > 1);
+                                    if single {
+                                        this.fold_directory(workspace, is_files, node_index, None, cx);
+                                    }
+                                }))
+                                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                    let collapsed = match event.keystroke.key.as_str() {
+                                        "enter" | "space" => None,
+                                        "left" => Some(true),
+                                        "right" => Some(false),
+                                        _ => return,
+                                    };
+                                    this.fold_directory(workspace, is_files, node_index, collapsed, cx);
+                                    cx.stop_propagation();
+                                })),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            FileTreeNodeKind::File { original_index: index } => {
+                let selected = if is_files { view.state.fs_file == index } else { view.state.file == FileSelection::File(index) };
+                let mut content = h_flex()
+                    .w_full()
+                    .h_full()
+                    .min_w_0()
+                    .gap(px(SPACE_1))
+                    .refine_style(&typography.style())
+                    .child(div().flex_shrink_0().child(icon::file(&node.path, ICON_SM)))
+                    .child(div().flex_shrink_0().whitespace_nowrap().child(if tree { node.name.clone() } else { node.display.clone() }));
+                if !is_files && let Some(change) = view.history_data.as_ref().and_then(|data| data.file_list.get(index)) {
+                    if let Some(additions) = change.additions {
+                        content = content.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(0x1a7f37)).child(format!("+{additions}")));
                     }
-                    let absolute_path = file_tree.scope.join(&node.path);
-                    let file_name = Some(absolute_path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| node.name.to_string()));
-                    let file_menu = grouped_menu([
-                        navigation_copy_items(&file_tree.scope, &self.view().root, &absolute_path, file_name),
-                        navigation_branch_group(branch.clone()),
-                        vec![
-                            MenuItem::new("Open in Files").on_click({
-                                let owner = cx.weak_entity();
-                                let path = absolute_path.clone();
-                                move |window, cx| {
-                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), true, window, cx));
-                                }
-                            }),
-                            MenuItem::new("Open in Changes").on_click({
-                                let owner = cx.weak_entity();
-                                let path = absolute_path.clone();
-                                move |window, cx| {
-                                    let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), false, window, cx));
-                                }
-                            }),
-                            MenuItem::new("Open in Terminal").on_click({
-                                let owner = cx.weak_entity();
-                                let path = absolute_path.parent().map(Path::to_path_buf).unwrap_or_else(|| absolute_path.clone());
-                                move |window, cx| {
-                                    let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
-                                }
-                            }),
-                        ],
-                        navigation_reveal_group(&absolute_path),
-                    ]);
-                    row_list.push(
-                        ContextMenu::new(("file-menu", index), file_menu)
-                            .w_full()
-                            .flex_shrink_0()
-                            .child(
-                                div().w_full().flex_shrink_0().child(
-                                    ListItem::new(("file", index))
-                                        .accessibility_label(node.display.clone())
-                                        .role(if tree { Role::TreeItem } else { Role::ListBoxOption })
-                                        .aria_level(if tree { node.depth + 1 } else { 1 })
-                                        .aria_selected(selected)
-                                        .tab_index(0)
-                                        .selected(selected)
-                                        .h(px(row_height))
-                                        .flex_shrink_0()
-                                        .py_0()
-                                        .rounded_none()
-                                        .overflow_hidden()
-                                        .pl(px(if tree { SPACE_2 + node.depth as f32 * indent_size } else { SPACE_2 }))
-                                        .pr(px(SPACE_2))
-                                        .border_l_2()
-                                        .border_color(rgb(if selected { ACCENT } else { BG }))
-                                        // Guides sit between the row background and its icons.
-                                        .child(guide)
-                                        .child(content)
-                                        .on_click(cx.listener(move |this, _, _, cx| this.select_file(index, cx)))
-                                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                                this.select_file(index, cx);
-                                                cx.stop_propagation();
-                                            }
-                                        })),
-                                ),
-                            )
-                            .into_any_element(),
-                    );
+                    if let Some(deletions) = change.deletions {
+                        content = content.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(0xb42318)).child(format!("−{deletions}")));
+                    }
+                    content = content.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(0x8a4b00)).child(change.status.to_string()));
                 }
+                let absolute_path = file_tree.scope.join(&node.path);
+                let file_name = Some(absolute_path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| node.name.to_string()));
+                let file_menu = grouped_menu([
+                    navigation_copy_items(&file_tree.scope, &view.root, &absolute_path, file_name),
+                    navigation_branch_group(branch.clone()),
+                    vec![
+                        MenuItem::new("Open in Files").on_click({
+                            let owner = cx.weak_entity();
+                            let path = absolute_path.clone();
+                            move |window, cx| {
+                                let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), true, window, cx));
+                            }
+                        }),
+                        MenuItem::new("Open in Changes").on_click({
+                            let owner = cx.weak_entity();
+                            let path = absolute_path.clone();
+                            move |window, cx| {
+                                let _ = owner.update(cx, |this, cx| this.open_path_in_mode(path.clone(), false, window, cx));
+                            }
+                        }),
+                        MenuItem::new("Open in Terminal").on_click({
+                            let owner = cx.weak_entity();
+                            let path = absolute_path.parent().map(Path::to_path_buf).unwrap_or_else(|| absolute_path.clone());
+                            move |window, cx| {
+                                let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
+                            }
+                        }),
+                    ],
+                    navigation_reveal_group(&absolute_path),
+                ]);
+                ContextMenu::new(("file-menu", index), file_menu)
+                    .w_full()
+                    .flex_shrink_0()
+                    .child(
+                        div().w_full().flex_shrink_0().child(
+                            ListItem::new(("file", index))
+                                .accessibility_label(node.display.clone())
+                                .role(if tree { Role::TreeItem } else { Role::ListBoxOption })
+                                .aria_level(if tree { node.depth + 1 } else { 1 })
+                                .aria_selected(selected)
+                                .tab_index(0)
+                                .selected(selected)
+                                .h(px(row_height))
+                                .flex_shrink_0()
+                                .py_0()
+                                .rounded_none()
+                                .overflow_hidden()
+                                .pl(px(if tree { SPACE_2 + node.depth as f32 * indent_size } else { SPACE_2 }))
+                                .pr(px(SPACE_2))
+                                .border_l_2()
+                                .border_color(rgb(if selected { ACCENT } else { BG }))
+                                // Guides sit between the row background and its icons.
+                                .child(guide)
+                                .child(content)
+                                .on_click(cx.listener(move |this, _, _, cx| this.select_file(index, cx)))
+                                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                        this.select_file(index, cx);
+                                        cx.stop_propagation();
+                                    }
+                                })),
+                        ),
+                    )
+                    .into_any_element()
             }
         }
-        if row_list.is_empty() {
-            row_list.push(self.notice(if self.view().loading {
-                "Reading files…"
-            } else if !panel.query.is_empty() {
-                "No files match this search"
-            } else {
-                "No files in this selection"
-            }));
-        }
-        v_flex()
-            .size_full()
-            .child(head)
-            .child(self.search_bar(if is_files { SearchPanel::Files } else { SearchPanel::Changes }, cx))
-            .child(
-                v_flex()
-                    .id("files-list")
-                    .role(if tree { Role::Tree } else { Role::ListBox })
-                    .aria_label(panel_name)
-                    .tab_group()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.view().file_scroll)
-                    .children(row_list),
-            )
-            .into_any_element()
     }
 
     fn toggle_file_tree_collapsed(&mut self, workspace: usize, is_files: bool, cx: &mut Context<Self>) {

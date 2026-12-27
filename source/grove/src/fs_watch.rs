@@ -30,7 +30,7 @@ pub enum Change {
     /// Working-tree content below this path: file list, status, preview and diff.
     Files(PathBuf),
     /// Git metadata (index, HEAD, refs): branch, status, history and working revisions.
-    Git,
+    Git(PathBuf),
     /// A `.git` entry appeared or vanished: repository discovery.
     Repositories,
 }
@@ -39,7 +39,7 @@ pub enum Change {
 #[derive(Default)]
 pub struct Batch {
     pub repositories: bool,
-    pub git: bool,
+    pub git: Vec<PathBuf>,
     pub files: Vec<PathBuf>,
     pub truncated: bool,
 }
@@ -48,7 +48,13 @@ impl Batch {
     pub fn push(&mut self, change: Change) {
         match change {
             Change::Repositories => self.repositories = true,
-            Change::Git => self.git = true,
+            Change::Git(path) => {
+                if self.git.len() < MAX_PATH {
+                    self.git.push(path);
+                } else {
+                    self.repositories = true;
+                }
+            }
             Change::Files(path) => {
                 if self.files.len() < MAX_PATH {
                     self.files.push(path);
@@ -152,16 +158,19 @@ pub fn classify(path: &Path, kind: EventKind) -> Option<Change> {
             let Some(first) = rest.first() else {
                 return match kind {
                     EventKind::Create(_) | EventKind::Remove(_) | EventKind::Any => Some(Change::Repositories),
-                    _ => Some(Change::Git),
+                    _ => Some(Change::Git(path.to_owned())),
                 };
             };
             if rest.iter().any(|name| name.to_string_lossy().ends_with(".lock")) {
                 return None;
             }
+            if first == &std::ffi::OsStr::new("worktrees") && (rest.len() == 1 || matches!(kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Any)) {
+                return Some(Change::Repositories);
+            }
             // History object churn and reflogs follow the refs they were caused by.
             return match *first {
                 name if name == "objects" || name == "logs" || name == "lfs" => None,
-                _ => Some(Change::Git),
+                _ => Some(Change::Git(path.to_owned())),
             };
         }
         if IGNORED_DIRECTORY.iter().any(|ignored| name == *ignored) {
@@ -212,7 +221,7 @@ mod tests {
             "/workspace/atlas/.git/worktrees/feature/index",
             "/workspace/atlas/.git/packed-refs",
         ] {
-            assert_eq!(kind(path), Some(Change::Git), "{path}");
+            assert_eq!(kind(path), Some(Change::Git(PathBuf::from(path))), "{path}");
         }
     }
 
@@ -223,7 +232,15 @@ mod tests {
             assert_eq!(classify(Path::new("/workspace/atlas/nested/.git"), kind), Some(Change::Repositories));
         }
         // Imprecise backends report writes below `.git` as a modification of the directory itself.
-        assert_eq!(kind("/workspace/atlas/.git"), Some(Change::Git));
+        assert_eq!(kind("/workspace/atlas/.git"), Some(Change::Git(PathBuf::from("/workspace/atlas/.git"))));
+        assert_eq!(
+            classify(Path::new("/workspace/atlas/.git/worktrees"), EventKind::Modify(notify::event::ModifyKind::Any)),
+            Some(Change::Repositories)
+        );
+        for kind in [EventKind::Create(notify::event::CreateKind::Any), EventKind::Remove(notify::event::RemoveKind::Any), EventKind::Any] {
+            assert_eq!(classify(Path::new("/workspace/atlas/.git/worktrees/feature"), kind), Some(Change::Repositories));
+            assert_eq!(classify(Path::new("/workspace/atlas/.git/worktrees/feature/HEAD"), kind), Some(Change::Repositories));
+        }
     }
 
     #[test]
@@ -248,12 +265,13 @@ mod tests {
     fn batch_keeps_every_kind_until_the_owner_refreshes_once() {
         let mut batch = Batch::default();
         assert!(!batch.has_files());
-        batch.push(Change::Git);
+        batch.push(Change::Git(PathBuf::from("/workspace/atlas/.git/index")));
         batch.push(Change::Files(PathBuf::from("/workspace/atlas/src/main.rs")));
         batch.push(Change::Repositories);
-        assert!(batch.git && batch.repositories);
+        assert!(!batch.git.is_empty() && batch.repositories);
         assert!(batch.has_files());
         assert_eq!(batch.files, [PathBuf::from("/workspace/atlas/src/main.rs")]);
+        assert_eq!(batch.git, [PathBuf::from("/workspace/atlas/.git/index")]);
     }
 
     #[test]

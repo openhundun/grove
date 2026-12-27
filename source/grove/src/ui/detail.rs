@@ -19,6 +19,32 @@ const IMAGE_ZOOM_MIN: f32 = 0.1;
 const IMAGE_ZOOM_MAX: f32 = 8.0;
 const IMAGE_ZOOM_STEP: f32 = 0.25;
 
+pub(super) struct DiffRowsCache {
+    split: bool,
+    full: bool,
+    open: Vec<usize>,
+    folded_code: Vec<(DiffSide, usize)>,
+    rows: Rc<Vec<usize>>,
+}
+
+fn change_rows_for(file: &FileView, split: bool, full: bool, open: Vec<usize>) -> Rc<Vec<usize>> {
+    let folded_code = file.diff_code_folds.clone();
+    if let Some(cache) = file.diff_rows.borrow().as_ref()
+        && cache.split == split
+        && cache.full == full
+        && cache.open == open
+        && cache.folded_code == folded_code
+    {
+        return cache.rows.clone();
+    }
+    let Some(stretches) = file.diff.clone() else {
+        return Rc::new(Vec::new());
+    };
+    let rows = Rc::new(diff_change_rows(stretches, open.clone(), folded_code.clone(), split, full));
+    *file.diff_rows.borrow_mut() = Some(DiffRowsCache { split, full, open, folded_code, rows: rows.clone() });
+    rows
+}
+
 impl Grove {
     /// The visible detail surface a find box can search right now.
     fn find_target(&self) -> Option<FindTarget> {
@@ -373,11 +399,11 @@ impl Grove {
         let Some(file) = workspace.file_map.get_mut(file_key) else {
             return;
         };
-        let Some(stretches) = file.diff.clone() else {
+        let Some(stretches) = file.diff.as_ref() else {
             return;
         };
-        let open = open_stretches(&stretches, &file.diff_open, full);
-        let rows = diff_change_rows(stretches, open, file.diff_code_folds.clone(), split, full);
+        let open = open_stretches(stretches, &file.diff_open, full);
+        let rows = change_rows_for(file, split, full, open);
         let Some(row) = rows.get(target).copied() else {
             return;
         };
@@ -592,11 +618,11 @@ impl Grove {
         let folded_code: Vec<(DiffSide, usize)> = file.diff_code_folds.to_vec();
         let workspace = self.active;
         let open = file.diff.as_ref().map(|stretches| open_stretches(stretches, &file.diff_open, full)).unwrap_or_default();
-        let change_rows = file
-            .diff
-            .as_ref()
-            .map(|stretches| diff_change_rows(stretches.clone(), open.clone(), folded_code.clone(), split, full))
-            .unwrap_or_default();
+        let change_rows = if file.diff.is_some() {
+            change_rows_for(file, split, full, open.clone())
+        } else {
+            Rc::new(Vec::new())
+        };
         let blame_old = if blame_on { file.diff_blame_old.clone() } else { None };
         let blame_new = if blame_on { file.diff_blame_new.clone() } else { None };
         let active_change = file.diff_change.filter(|index| *index < change_rows.len());

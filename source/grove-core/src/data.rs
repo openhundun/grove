@@ -255,6 +255,7 @@ pub struct FileData {
 pub enum ReadRequest {
     Discover { root: PathBuf },
     Worktree { root: PathBuf, path: PathBuf },
+    Worktrees { root: PathBuf, path_list: Vec<PathBuf> },
     History { root: PathBuf, path: PathBuf, revision: Revision },
     File { root: PathBuf, path: PathBuf, revision: Option<Revision>, file: PathBuf },
 }
@@ -263,6 +264,7 @@ pub enum ReadRequest {
 pub enum ReadResult {
     Workspace(WorkspaceSnapshot),
     Worktree(WorktreeData),
+    Worktrees(Vec<WorktreeSnapshot>),
     History(HistoryData),
     File(FileData),
 }

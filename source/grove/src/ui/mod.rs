@@ -36,6 +36,7 @@ use ely_git::DiffLayout;
 use ely_git::DiffSide;
 use ely_git::DiffViewer;
 use ely_git::Stretch;
+use gpui::{ScrollStrategy, UniformListScrollHandle};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::StyledExt as _;
@@ -126,11 +127,11 @@ struct FileView {
     image_source: Option<gpui_kit::ImageSource>,
     image_zoom: Option<f32>,
     editor: Option<Entity<CodeEditor>>,
-    _editor_observation: Option<Subscription>,
     diff: Option<Rc<Vec<Stretch>>>,
     diff_scroll: UniformListScrollHandle,
     diff_open: HashSet<usize>,
     diff_code_folds: Vec<(DiffSide, usize)>,
+    diff_rows: RefCell<Option<detail::DiffRowsCache>>,
     diff_change: Option<usize>,
     diff_blame_old: Option<BlameView>,
     diff_blame_new: Option<BlameView>,
@@ -165,9 +166,10 @@ struct WorkspaceView {
     loading: bool,
     error: Option<String>,
     task: Option<Task<()>>,
-    repo_scroll: ScrollHandle,
-    commit_scroll: ScrollHandle,
-    file_scroll: ScrollHandle,
+    repo_scroll: UniformListScrollHandle,
+    commit_scroll: UniformListScrollHandle,
+    file_scroll: UniformListScrollHandle,
+    commit_columns: RefCell<Option<commit::TableColumns>>,
     search_input_list: [Option<Entity<TextInput>>; 5],
     search_subscription_list: Vec<Subscription>,
     session_list: Vec<Session>,
@@ -179,10 +181,14 @@ struct WorkspaceView {
     watch_ignored: Option<fs_watch::IgnoreFilter>,
     /// Whether the watcher is running; without it, activation refreshes act as the fallback.
     watching: bool,
-    /// A batch arrived while a read was in flight and still needs one refresh.
+    /// A files batch arrived while a read was in flight and still needs one worktree reload.
     watch_dirty: bool,
+    /// Git metadata paths skipped while a read was in flight.
+    pending_git_paths: Vec<PathBuf>,
     /// A skipped batch could add or remove a repository or worktree, so activation must rediscover.
     repository_dirty: bool,
+    /// The selected worktree to reload after a targeted worktree-state read lands.
+    reload_selected_after_states: Option<PathBuf>,
     /// True while the explicit `git fetch --all` action is running.
     fetching: bool,
     fetch_error: Option<String>,
@@ -215,9 +221,10 @@ impl WorkspaceView {
             loading: false,
             error: None,
             task: None,
-            repo_scroll: ScrollHandle::new(),
-            commit_scroll: ScrollHandle::new(),
-            file_scroll: ScrollHandle::new(),
+            repo_scroll: UniformListScrollHandle::new(),
+            commit_scroll: UniformListScrollHandle::new(),
+            file_scroll: UniformListScrollHandle::new(),
+            commit_columns: RefCell::new(None),
             search_input_list: [None, None, None, None, None],
             search_subscription_list: Vec::new(),
             session_list: Vec::new(),
@@ -227,7 +234,9 @@ impl WorkspaceView {
             watch_ignored: None,
             watching: false,
             watch_dirty: false,
+            pending_git_paths: Vec::new(),
             repository_dirty: false,
+            reload_selected_after_states: None,
             fetching: false,
             fetch_error: None,
             _fetch_task: None,
@@ -248,6 +257,40 @@ impl WorkspaceView {
 
 fn workspace_index(workspace_list: &[WorkspaceView], id: usize) -> Option<usize> {
     workspace_list.iter().position(|view| view.id == id)
+}
+
+/// The deepest checkout in the workspace whose path contains `path`.
+fn deepest_worktree_path(snapshot: &WorkspaceSnapshot, path: &Path) -> Option<PathBuf> {
+    snapshot
+        .repository_list
+        .iter()
+        .flat_map(|repo| repo.worktree_list.iter())
+        .filter(|worktree| path.starts_with(&worktree.path))
+        .max_by_key(|worktree| worktree.path.components().count())
+        .map(|worktree| worktree.path.clone())
+}
+
+/// Worktrees whose branch or cleanliness can change when these Git metadata paths change.
+/// `None` means the path cannot be attributed and needs a full discovery.
+fn affected_worktree_paths(snapshot: &WorkspaceSnapshot, git_paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    let mut path_set = HashSet::new();
+    for git_path in git_paths {
+        let mut matched = false;
+        for repo in &snapshot.repository_list {
+            if git_path.starts_with(repo.common_dir.join("worktrees")) {
+                matched = true;
+                path_set.extend(repo.worktree_list.iter().map(|worktree| worktree.path.clone()));
+            }
+        }
+        if matched {
+            continue;
+        }
+        let path = deepest_worktree_path(snapshot, git_path)?;
+        path_set.insert(path);
+    }
+    let mut path_list: Vec<PathBuf> = path_set.into_iter().collect();
+    path_list.sort();
+    Some(path_list)
 }
 
 fn read_event_index(workspace_list: &[WorkspaceView], event: &ReadEvent) -> Option<usize> {
@@ -294,6 +337,56 @@ fn same_git_path(candidate: &Path, relative: &Path, absolute: &Path) -> bool {
 fn under_git_directory(candidate: &Path, relative: &Path) -> bool {
     let mut components = candidate.components();
     relative.components().all(|component| components.next() == Some(component)) && components.next().is_some()
+}
+
+/// The status bar caret readout; notifying it repaints only this label instead of the workspace root.
+pub struct CursorMeter {
+    label: Option<String>,
+    watched: Option<Entity<CodeEditor>>,
+    _observations: Vec<Subscription>,
+}
+
+impl CursorMeter {
+    fn new() -> Self {
+        Self { label: None, watched: None, _observations: Vec::new() }
+    }
+
+    fn set_editor(&mut self, editor: Option<Entity<CodeEditor>>, cx: &mut Context<Self>) {
+        if self.watched == editor {
+            return;
+        }
+        self._observations.clear();
+        self.watched = editor;
+        let label = self.watched.as_ref().map(|editor| {
+            let (line, column) = editor.read(cx).position();
+            format!("Ln {line}, Col {column}")
+        });
+        if self.label != label {
+            self.label = label;
+            cx.notify();
+        }
+        if let Some(editor) = self.watched.clone() {
+            let subscription = cx.observe(&editor, |this, editor, cx| {
+                let (line, column) = editor.read(cx).position();
+                let label = Some(format!("Ln {line}, Col {column}"));
+                if this.label != label {
+                    this.label = label;
+                    cx.notify();
+                }
+            });
+            self._observations.push(subscription);
+        }
+    }
+}
+
+impl Render for CursorMeter {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if let Some(label) = self.label.clone() {
+            div().id("cursor-position").role(Role::Label).pl(px(SPACE_1)).text_color(rgb(MUTED)).child(label).into_any_element()
+        } else {
+            div().into_any_element()
+        }
+    }
 }
 
 /// The status bar's resident-memory readout; notifying it repaints only this line.
@@ -356,6 +449,7 @@ pub struct Grove {
     settings_panel: Entity<settings::SettingsPanel>,
     _settings_subscription: Subscription,
     settings_open: bool,
+    cursor_meter: Entity<CursorMeter>,
     memory_meter: Entity<MemoryMeter>,
     find: FindState,
     _memory_task: Option<Task<()>>,
@@ -381,6 +475,7 @@ impl Grove {
         });
         let mut next_workspace_id = 0;
         let workspace_list = root_list.into_iter().map(|root| WorkspaceView::new(root, &mut next_workspace_id, &settings)).collect();
+        let cursor_meter = cx.new(|_| CursorMeter::new());
         let memory_meter = cx.new(|_| MemoryMeter { bytes: grove_platform::resident_memory_bytes() });
         let mut this = Self {
             workspace_list,
@@ -395,6 +490,7 @@ impl Grove {
             settings_panel,
             _settings_subscription: settings_subscription,
             settings_open: false,
+            cursor_meter,
             memory_meter,
             find: FindState::default(),
             _memory_task: None,
@@ -476,6 +572,9 @@ impl Grove {
             }
             FontTarget::Ui | FontTarget::Description => self.apply_ui_theme(cx),
             FontTarget::Preview | FontTarget::Repositories | FontTarget::Changes | FontTarget::Files | FontTarget::Commits => {}
+        }
+        for view in &mut self.workspace_list {
+            view.commit_columns.get_mut().take();
         }
         self.persist_settings(cx);
     }
@@ -656,6 +755,7 @@ impl Grove {
         let workspace_id = view.id;
         view.loading = true;
         view.error = None;
+        view.reload_selected_after_states = None;
         view.pending_file = matches!(request, ReadRequest::File { .. });
         view.task = Some(cx.spawn(async move |this, cx| {
             let event = cx.background_spawn(async move { bus::execute(workspace_id, generation, request) }).await;
@@ -795,10 +895,12 @@ impl Grove {
         };
         // An in-flight read already observes the current tree when it lands, but activation must
         // catch up on a batch that arrived meanwhile.
-        let new_worktree = !batch.git && !batch.repositories && batch.files.iter().any(|path| fs_watch::holds_repository(path));
+        let new_worktree = batch.git.is_empty() && !batch.repositories && batch.files.iter().any(|path| fs_watch::holds_repository(path));
         if self.workspace_list[index].loading {
-            self.workspace_list[index].watch_dirty = true;
-            self.workspace_list[index].repository_dirty |= batch.repositories || batch.git || new_worktree;
+            let view = &mut self.workspace_list[index];
+            view.watch_dirty |= batch.has_files();
+            view.pending_git_paths.extend(batch.git);
+            view.repository_dirty |= batch.repositories || new_worktree;
             return;
         }
         self.workspace_list[index].watch_dirty = false;
@@ -807,32 +909,60 @@ impl Grove {
             self.refresh(index, cx);
             return;
         }
-        if batch.git {
-            // Branch, status and cleanliness badges come from discovery, so a commit, checkout or
-            // push anywhere in the workspace re-reads the whole repository tree.
-            self.refresh(index, cx);
-            return;
-        }
-        if !batch.has_files() {
-            return;
-        }
-        self.mark_watch_dirty(index, &batch.files, cx);
-        let view = &mut self.workspace_list[index];
-        if let Some(key) = view.file_key.clone()
-            && key.0.as_ref().is_none_or(|revision| matches!(revision, Revision::Unstaged | Revision::Staged))
-        {
-            // Working revisions are re-read from disk; any Git metadata write can change them.
-            let changed = batch.git
-                || batch.truncated
-                || view.selected_worktree.as_ref().is_some_and(|worktree| {
-                    let absolute = worktree.join(&key.1);
-                    batch.files.iter().any(|path| path == &absolute || absolute.starts_with(path))
+        let selected_path = self.workspace_list[index].selected_worktree.clone();
+        let files_hit_selected = batch.has_files()
+            && (batch.truncated
+                || match self.workspace_list[index].snapshot.as_ref() {
+                    Some(snapshot) => batch.files.iter().any(|path| deepest_worktree_path(snapshot, path).as_deref() == selected_path.as_deref()),
+                    None => selected_path.is_some(),
                 });
-            if changed {
-                remove_file_view(&mut view.file_map, &key, cx);
+        if batch.has_files() {
+            self.mark_watch_dirty(index, &batch.files, cx);
+            let view = &mut self.workspace_list[index];
+            if let Some(key) = view.file_key.clone()
+                && key.0.as_ref().is_none_or(|revision| matches!(revision, Revision::Unstaged | Revision::Staged))
+            {
+                let changed = batch.truncated
+                    || view.selected_worktree.as_ref().is_some_and(|worktree| {
+                        let absolute = worktree.join(&key.1);
+                        batch.files.iter().any(|path| path == &absolute || absolute.starts_with(path))
+                    });
+                if changed {
+                    remove_file_view(&mut view.file_map, &key, cx);
+                }
             }
         }
-        self.reload_worktree(index, cx);
+        if !batch.git.is_empty() {
+            self.apply_git_watch(index, &batch.git, files_hit_selected, cx);
+            return;
+        }
+        if files_hit_selected {
+            self.reload_worktree(index, cx);
+        }
+    }
+
+    /// Checks only the checkouts a Git metadata write can reach; unrelated worktrees keep their state.
+    fn apply_git_watch(&mut self, index: usize, git_paths: &[PathBuf], reload_selected: bool, cx: &mut Context<Self>) {
+        let root = self.workspace_list[index].root.clone();
+        let affected = self.workspace_list[index].snapshot.as_ref().and_then(|snapshot| affected_worktree_paths(snapshot, git_paths));
+        let Some(affected) = affected else {
+            self.refresh(index, cx);
+            return;
+        };
+        let selected_path = self.workspace_list[index].selected_worktree.clone();
+        let selected_affected = selected_path.as_ref().is_some_and(|path| affected.iter().any(|candidate| candidate == path));
+        if selected_affected {
+            clear_file_views(&mut self.workspace_list[index].file_map, cx);
+        }
+        let reload_selected = reload_selected || selected_affected;
+        if !affected.is_empty() {
+            self.request(index, ReadRequest::Worktrees { root, path_list: affected }, cx);
+            if reload_selected {
+                self.workspace_list[index].reload_selected_after_states = selected_path;
+            }
+        } else if reload_selected {
+            self.reload_worktree(index, cx);
+        }
     }
 
     /// Marks the checkout a working-tree write landed in dirty without running Git for every worktree.
@@ -844,13 +974,16 @@ impl Grove {
             if absolute.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
                 continue;
             }
-            for repo in &mut snapshot.repository_list {
-                for worktree in &mut repo.worktree_list {
-                    if !worktree.dirty && absolute.starts_with(&worktree.path) {
-                        worktree.dirty = true;
-                        changed = true;
-                    }
-                }
+            let Some(owner) = deepest_worktree_path(snapshot, absolute) else { continue };
+            if let Some(worktree) = snapshot
+                .repository_list
+                .iter_mut()
+                .flat_map(|repo| repo.worktree_list.iter_mut())
+                .find(|worktree| worktree.path == owner)
+                && !worktree.dirty
+            {
+                worktree.dirty = true;
+                changed = true;
             }
         }
         if changed {
@@ -863,15 +996,23 @@ impl Grove {
     /// a watcher that never started) need this fallback.
     fn refresh_on_activation(&mut self, cx: &mut Context<Self>) {
         let index = self.active;
-        let view = &self.workspace_list[index];
-        if view.loading {
+        let (loading, watching, watch_dirty, repository_dirty, pending_git) = {
+            let view = &self.workspace_list[index];
+            (view.loading, view.watching, view.watch_dirty, view.repository_dirty, !view.pending_git_paths.is_empty())
+        };
+        if loading {
             return;
         }
-        if view.watching && !view.watch_dirty && !view.repository_dirty {
+        if watching && !watch_dirty && !repository_dirty && !pending_git {
             return;
         }
-        let discover = view.repository_dirty || !view.watching;
+        if pending_git && !repository_dirty && watching {
+            self.flush_pending_watch(index, cx);
+            return;
+        }
+        let discover = repository_dirty || !watching;
         self.workspace_list[index].watch_dirty = false;
+        self.workspace_list[index].pending_git_paths.clear();
         self.workspace_list[index].repository_dirty = false;
         if discover {
             self.refresh(index, cx);
@@ -906,6 +1047,7 @@ impl Grove {
         match result {
             ReadResult::Workspace(snapshot) => {
                 let view = &mut self.workspace_list[index];
+                let previous_worktree = view.selected_worktree.clone();
                 if let Some(selected) = &view.selected_worktree {
                     if let Some((repo, worktree)) = snapshot
                         .repository_list
@@ -925,13 +1067,42 @@ impl Grove {
                 }
                 view.snapshot = Some(snapshot);
                 view.root = view.snapshot.as_ref().unwrap().root.clone();
-                clear_file_views(&mut view.file_map, cx);
+                let next_worktree = view.worktree().map(|worktree| worktree.path.clone());
+                if previous_worktree.is_none() || previous_worktree != next_worktree {
+                    clear_file_views(&mut view.file_map, cx);
+                }
                 cx.notify();
-                if let Some(worktree) = view.worktree() {
-                    let path = worktree.path.clone();
+                if let Some(path) = next_worktree {
                     view.selected_worktree = Some(path.clone());
                     let root = view.root.clone();
                     self.request(index, ReadRequest::Worktree { root, path }, cx);
+                }
+            }
+            ReadResult::Worktrees(state_list) => {
+                if let Some(snapshot) = self.workspace_list[index].snapshot.as_mut() {
+                    for state in state_list {
+                        let WorktreeSnapshot { path, branch, head, ahead, behind, upstream, dirty, .. } = state;
+                        if let Some(worktree) = snapshot
+                            .repository_list
+                            .iter_mut()
+                            .flat_map(|repo| repo.worktree_list.iter_mut())
+                            .find(|worktree| worktree.path == path)
+                        {
+                            worktree.branch = branch;
+                            worktree.head = head;
+                            worktree.ahead = ahead;
+                            worktree.behind = behind;
+                            worktree.upstream = upstream;
+                            worktree.dirty = dirty;
+                        }
+                    }
+                }
+                let reload_selected = self.workspace_list[index].reload_selected_after_states.take();
+                cx.notify();
+                if let Some(path) = reload_selected
+                    && self.workspace_list[index].selected_worktree.as_ref() == Some(&path)
+                {
+                    self.reload_worktree(index, cx);
                 }
             }
             ReadResult::Worktree(data) => {
@@ -1014,6 +1185,7 @@ impl Grove {
                 };
                 view.worktree_data = Some(data);
                 view.graph_list = graph_list;
+                view.commit_columns.get_mut().take();
                 if let Some(history) = history {
                     if !self.apply_history_data(index, history, cx) {
                         return;
@@ -1045,11 +1217,11 @@ impl Grove {
                             image_source,
                             image_zoom: None,
                             editor: None,
-                            _editor_observation: None,
                             diff: None,
                             diff_scroll: UniformListScrollHandle::new(),
                             diff_open: HashSet::new(),
                             diff_code_folds: Vec::new(),
+                            diff_rows: RefCell::new(None),
                             diff_change: None,
                             diff_blame_old: None,
                             diff_blame_new: None,
@@ -1104,21 +1276,26 @@ impl Grove {
         if self.workspace_list.get(index).is_none_or(|view| view.loading) {
             return;
         }
-        let (repository_dirty, watch_dirty) = {
-            let view = &self.workspace_list[index];
-            (view.repository_dirty, view.watch_dirty)
+        let (repository_dirty, watch_dirty, git_paths) = {
+            let view = &mut self.workspace_list[index];
+            let repository_dirty = std::mem::take(&mut view.repository_dirty);
+            let watch_dirty = std::mem::take(&mut view.watch_dirty);
+            let git_paths = std::mem::take(&mut view.pending_git_paths);
+            (repository_dirty, watch_dirty, git_paths)
         };
-        if !repository_dirty && !watch_dirty {
+        if !repository_dirty && !watch_dirty && git_paths.is_empty() {
             return;
         }
-        self.workspace_list[index].repository_dirty = false;
-        self.workspace_list[index].watch_dirty = false;
         if repository_dirty {
             self.refresh(index, cx);
-        } else {
-            if let Some(key) = self.workspace_list[index].file_key.clone() {
-                remove_file_view(&mut self.workspace_list[index].file_map, &key, cx);
-            }
+            return;
+        }
+        if watch_dirty && let Some(key) = self.workspace_list[index].file_key.clone() {
+            remove_file_view(&mut self.workspace_list[index].file_map, &key, cx);
+        }
+        if !git_paths.is_empty() {
+            self.apply_git_watch(index, &git_paths, watch_dirty, cx);
+        } else if watch_dirty {
             self.reload_worktree(index, cx);
         }
     }
@@ -1219,6 +1396,7 @@ impl Grove {
         view.state.target_remote_chosen = false;
         view.state.fs_file = 0;
         view.worktree_data = None;
+        view.commit_columns.get_mut().take();
         view.history_data = None;
         view.compare_range = None;
         view.files_tree = file::FileTree::default();
@@ -1278,7 +1456,8 @@ impl Grove {
             (&view.changes_tree, &view.state.changes_panel)
         };
         if let Some(row) = file_tree.row_position(panel, index) {
-            view.file_scroll.scroll_to_item(row);
+            let commit_message_offset = usize::from(!files && matches!(view.state.history, HistorySelection::Commit(_)) && view.state.changes_panel.matches_query("COMMIT_MSG"));
+            view.file_scroll.scroll_to_item(row + commit_message_offset, ScrollStrategy::Nearest);
         }
         window.focus(&self.focus, cx);
     }
@@ -1327,6 +1506,23 @@ impl Grove {
         self.load_file(self.active, cx);
         cx.notify();
     }
+    /// Chooses the editor whose caret the status bar reports without re-rendering the workspace on caret moves.
+    fn active_cursor_editor(&self) -> Option<Entity<CodeEditor>> {
+        let view = self.view();
+        match view.state.mode {
+            Mode::Files => view.file_key.as_ref().and_then(|key| view.file_map.get(key)).and_then(|file| file.editor.clone()),
+            Mode::Changes => match view.state.file {
+                FileSelection::Message => view.message_editor.clone(),
+                FileSelection::File(_) => None,
+            },
+        }
+    }
+
+    fn sync_cursor_meter(&mut self, cx: &mut Context<Self>) {
+        let editor = self.active_cursor_editor();
+        self.cursor_meter.update(cx, |meter, cx| meter.set_editor(editor, cx));
+    }
+
     fn hydrate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for (panel, label) in [
             (SearchPanel::Repositories, "Search Repositories"),
@@ -1436,7 +1632,6 @@ impl Grove {
             let column = blame_view("grove-blame", source, &file.data.blame, cx);
             file.blame_column = column;
             if let Some(editor) = &file.editor {
-                file._editor_observation = Some(cx.observe(editor, |_, _, cx| cx.notify()));
                 // Preview attribution is the reusable upstream blame view in its own gutter column.
                 if file_blame && let Some(column) = file.blame_column.clone() {
                     editor.update(cx, |editor, cx| editor.set_gutter_column(Some(Box::new(column)), cx));
@@ -1835,6 +2030,7 @@ fn reveal_in_editor(editor: ExternalEditor, path: &Path) {
 impl Render for Grove {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.hydrate(window, cx);
+        self.sync_cursor_meter(cx);
         let body = {
             let viewport = window.viewport_size();
             let width = (f32::from(viewport.width) - CHROME).max(600.);
@@ -2026,9 +2222,11 @@ impl Render for Grove {
 #[cfg(test)]
 mod tests {
     use super::WorkspaceView;
+    use super::affected_worktree_paths;
+    use super::deepest_worktree_path;
     use super::read_event_index;
-    use grove_core::data::ReadEvent;
-    use std::path::PathBuf;
+    use grove_core::data::{ReadEvent, RepositorySnapshot, WorkspaceSnapshot, WorktreeSnapshot};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn read_events_follow_identity_after_preceding_tab_closes() {
@@ -2046,6 +2244,83 @@ mod tests {
         assert_eq!(read_event_index(&workspace_list, &event), None);
         event.generation = 1;
         assert_eq!(read_event_index(&workspace_list, &event), Some(0));
+    }
+
+    #[test]
+    fn deepest_worktree_owns_nested_paths_and_rejects_unknown_roots() {
+        let snapshot = WorkspaceSnapshot {
+            root: "/ws".into(),
+            ignored_path_list: vec![],
+            repository_list: vec![
+                RepositorySnapshot {
+                    common_dir: "/ws/.git".into(),
+                    path: "/ws".into(),
+                    name: "root".into(),
+                    workspace_root: true,
+                    worktree_list: vec![worktree("/ws"), worktree("/ws/.worktrees/root-feature")],
+                },
+                RepositorySnapshot {
+                    common_dir: "/ws/.agents/repo/.git".into(),
+                    path: "/ws/.agents/repo".into(),
+                    name: "repo".into(),
+                    workspace_root: false,
+                    worktree_list: vec![worktree("/ws/.agents/repo"), worktree("/ws/.agents/repo--feature"), worktree("/ws/.agents/repo--other")],
+                },
+            ],
+            warning_list: vec![],
+        };
+        assert_eq!(deepest_worktree_path(&snapshot, Path::new("/ws/src/main.rs")), Some(PathBuf::from("/ws")));
+        assert_eq!(
+            deepest_worktree_path(&snapshot, Path::new("/ws/.worktrees/root-feature/src/main.rs")),
+            Some(PathBuf::from("/ws/.worktrees/root-feature"))
+        );
+        assert_eq!(
+            deepest_worktree_path(&snapshot, Path::new("/ws/.agents/repo--feature/src/main.rs")),
+            Some(PathBuf::from("/ws/.agents/repo--feature"))
+        );
+        assert_eq!(deepest_worktree_path(&snapshot, Path::new("/other/file")), None);
+        assert_eq!(deepest_worktree_path(&snapshot, Path::new("/ws/.agents/repo-other/src/main.rs")), Some(PathBuf::from("/ws")));
+    }
+
+    #[test]
+    fn affected_worktrees_map_git_paths_to_their_checkouts() {
+        let snapshot = WorkspaceSnapshot {
+            root: "/ws".into(),
+            ignored_path_list: vec![],
+            repository_list: vec![RepositorySnapshot {
+                common_dir: "/ws/.git".into(),
+                path: "/ws".into(),
+                name: "root".into(),
+                workspace_root: true,
+                worktree_list: vec![worktree("/ws"), worktree("/ws/.worktrees/feature")],
+            }],
+            warning_list: vec![],
+        };
+        assert_eq!(affected_worktree_paths(&snapshot, &[PathBuf::from("/ws/.git/index")]), Some(vec![PathBuf::from("/ws")]));
+        assert_eq!(
+            affected_worktree_paths(&snapshot, &[PathBuf::from("/ws/.git/worktrees/feature/index")]),
+            Some(vec![PathBuf::from("/ws"), PathBuf::from("/ws/.worktrees/feature")])
+        );
+        assert_eq!(
+            affected_worktree_paths(&snapshot, &[PathBuf::from("/ws/.git/HEAD"), PathBuf::from("/ws/.git/index")]),
+            Some(vec![PathBuf::from("/ws")])
+        );
+        assert_eq!(affected_worktree_paths(&snapshot, &[]), Some(vec![]));
+        assert_eq!(affected_worktree_paths(&snapshot, &[PathBuf::from("/other/.git/index")]), None);
+    }
+
+    fn worktree(path: &str) -> WorktreeSnapshot {
+        WorktreeSnapshot {
+            path: path.into(),
+            primary: false,
+            branch: None,
+            head: None,
+            locked: false,
+            ahead: None,
+            behind: None,
+            upstream: None,
+            dirty: false,
+        }
     }
 
     #[test]
