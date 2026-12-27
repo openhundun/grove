@@ -118,6 +118,7 @@ fn parse_worktrees(byte_list: &[u8]) -> Vec<WorktreeSnapshot> {
             }
             current = Some(WorktreeSnapshot {
                 path: path_from_git_bytes(path),
+                primary: worktree_list.is_empty(),
                 branch: None,
                 head: None,
                 locked: false,

@@ -25,6 +25,18 @@ fn state_badge(color: u32, text: impl Into<SharedString>) -> Div {
     div().flex_shrink_0().whitespace_nowrap().text_color(rgb(color)).child(text.into())
 }
 
+/// One bordered row tag such as the workspace root or primary worktree marker.
+fn row_tag(text: &'static str) -> Div {
+    div()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .px(px(SPACE_1))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .text_color(rgb(META))
+        .child(text)
+}
+
 /// The state words a row announces to assistive technology.
 fn worktree_state_label(worktree: &WorktreeSnapshot) -> String {
     let mut part_list = Vec::new();
@@ -40,7 +52,13 @@ fn worktree_state_label(worktree: &WorktreeSnapshot) -> String {
     if worktree_unpushed_unknown(worktree) {
         part_list.push("no upstream branch".to_owned());
     }
-    if part_list.is_empty() { "clean".to_owned() } else { part_list.join(", ") }
+    if part_list.is_empty() {
+        part_list.push("clean".to_owned());
+    }
+    if worktree.primary {
+        part_list.insert(0, "primary worktree".to_owned());
+    }
+    part_list.join(", ")
 }
 
 impl Grove {
@@ -153,18 +171,7 @@ impl Grove {
                                             .child(div().flex_shrink_0().whitespace_nowrap().child(repo.name.clone()))
                                             .when(ahead_sum > 0, |this| this.child(state_badge(AHEAD_COLOR, format!("↑{ahead_sum}"))))
                                             .when(unknown_count > 0, |this| this.child(state_badge(META, "↑?")))
-                                            .when(repo.workspace_root, |this| {
-                                                this.child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .whitespace_nowrap()
-                                                        .px(px(SPACE_1))
-                                                        .border_1()
-                                                        .border_color(rgb(BORDER))
-                                                        .text_color(rgb(META))
-                                                        .child("WORKSPACE"),
-                                                )
-                                            }),
+                                            .when(repo.workspace_root, |this| this.child(row_tag("WORKSPACE"))),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| this.fold_repository(workspace, repo_index, None, cx)))
                                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -293,7 +300,8 @@ impl Grove {
                                                 .when(worktree.dirty, |this| this.child(state_badge(DIRTY_COLOR, "●")))
                                                 .when_some(ahead, |this, ahead| this.child(state_badge(AHEAD_COLOR, format!("↑{ahead}"))))
                                                 .when_some(behind, |this, behind| this.child(state_badge(BEHIND_COLOR, format!("↓{behind}"))))
-                                                .when(worktree_unpushed_unknown(worktree), |this| this.child(state_badge(META, "↑?"))),
+                                                .when(worktree_unpushed_unknown(worktree), |this| this.child(state_badge(META, "↑?")))
+                                                .when(worktree.primary, |this| this.child(row_tag("PRIMARY"))),
                                         )
                                         .on_click(cx.listener(move |this, _, _, cx| this.select_worktree(repo_index, worktree_index, cx)))
                                         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {

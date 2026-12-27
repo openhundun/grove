@@ -5,6 +5,8 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub struct WorktreeSnapshot {
     pub path: PathBuf,
+    /// Whether this is the primary (main) worktree, which `git worktree list` lists first.
+    pub primary: bool,
     pub branch: Option<String>,
     pub head: Option<String>,
     pub locked: bool,

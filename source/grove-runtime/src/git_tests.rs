@@ -19,7 +19,9 @@ fn status_keeps_index_worktree_rename_and_unusual_paths_distinct() {
 fn worktree_registry_preserves_detached_and_locked_identity() {
     let tree_list = parse_worktrees(b"worktree /workspace/main\0HEAD abcdef\0branch refs/heads/main\0\0worktree /workspace/detached\0HEAD 123456\0detached\0locked review\0\0");
     assert_eq!(tree_list[0].branch.as_deref(), Some("main"));
+    assert!(tree_list[0].primary);
     assert_eq!(tree_list[1].branch, None);
+    assert!(!tree_list[1].primary);
     assert_eq!(tree_list[1].head.as_deref(), Some("123456"));
     assert!(tree_list[1].locked);
     assert_eq!(tree_list[1].path, PathBuf::from("/workspace/detached"));
@@ -591,6 +593,9 @@ fn discovery_sees_a_worktree_created_after_the_first_read() {
         .find(|worktree| worktree.branch.as_deref() == Some("feature"))
         .unwrap();
     assert_eq!(worktree.path, grove_platform::canonicalize_path(&fixture.path.join("feature")).unwrap());
+    assert!(!worktree.primary);
+    let main = workspace.repository_list[0].worktree_list.iter().find(|worktree| worktree.branch.as_deref() == Some("main")).unwrap();
+    assert!(main.primary);
 }
 
 #[test]
