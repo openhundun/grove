@@ -12,20 +12,27 @@ fn session_index(session_list: &[Session], id: usize) -> Option<usize> {
 
 /// A session's folder as the workspace writes it: relative inside the workspace, absolute outside.
 fn cwd_label(root: &Path, cwd: &Path) -> String {
-    match cwd.strip_prefix(root) {
+    let root = grove_platform::native_path(root);
+    let cwd = grove_platform::native_path(cwd);
+    match cwd.strip_prefix(&root) {
         Ok(rest) if rest.as_os_str().is_empty() => ".".to_owned(),
-        Ok(rest) => rest.display().to_string(),
+        Ok(rest) => {
+            let text = rest.to_string_lossy();
+            if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
+        }
         Err(_) => cwd.display().to_string(),
     }
 }
 
 /// A workspace claims a session only when its root is an ancestor of the live cwd; deeper roots win.
 fn workspace_root_depth(root: &Path, cwd: &Path) -> Option<usize> {
+    let root = grove_platform::native_path(root);
+    let cwd = grove_platform::native_path(cwd);
     let has_name = root.components().any(|component| matches!(component, std::path::Component::Normal(_)));
     if !has_name {
         return None;
     }
-    cwd.strip_prefix(root).ok().map(|_| root.components().count())
+    cwd.strip_prefix(&root).ok().map(|_| root.components().count())
 }
 
 impl Grove {
@@ -526,7 +533,10 @@ mod tests {
         assert_eq!(cwd_label(root, Path::new("/work/space")), ".");
         assert_eq!(cwd_label(root, Path::new("/work/space/atlas")), "atlas");
         assert_eq!(cwd_label(root, Path::new("/work/space/atlas/src")), "atlas/src");
-        assert_eq!(cwd_label(root, Path::new("/elsewhere/atlas")), "/elsewhere/atlas");
+        assert_eq!(
+            cwd_label(root, Path::new("/elsewhere/atlas")),
+            grove_platform::native_path(Path::new("/elsewhere/atlas")).display().to_string()
+        );
     }
 
     #[test]

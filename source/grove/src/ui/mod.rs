@@ -247,6 +247,16 @@ fn workspace_index(workspace_list: &[WorkspaceView], id: usize) -> Option<usize>
 fn read_event_index(workspace_list: &[WorkspaceView], event: &ReadEvent) -> Option<usize> {
     workspace_index(workspace_list, event.workspace).filter(|&index| workspace_list[index].generation == event.generation)
 }
+/// Compares a Git path entry with a relative path regardless of separator spelling.
+fn same_git_path(candidate: &Path, relative: &Path, absolute: &Path) -> bool {
+    candidate.components().eq(relative.components()) || candidate == absolute
+}
+
+/// Whether a Git path entry lives below the given directory row.
+fn under_git_directory(candidate: &Path, relative: &Path) -> bool {
+    let mut components = candidate.components();
+    relative.components().all(|component| components.next() == Some(component)) && components.next().is_some()
+}
 
 /// The status bar's resident-memory readout; notifying it repaints only this line.
 pub struct MemoryMeter {
@@ -1111,18 +1121,23 @@ impl Grove {
             input.update(cx, |input, cx| input.set_text("", cx));
         }
         let view = &self.workspace_list[active];
-        let relative = view
-            .selected_worktree
-            .as_deref()
-            .and_then(|root| path.strip_prefix(root).ok())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| path.clone());
+        let root = view.selected_worktree.as_deref().map(grove_platform::native_path);
+        let target = grove_platform::native_path(&path);
+        let relative = root.as_deref().and_then(|root| target.strip_prefix(root).ok()).map(Path::to_path_buf).unwrap_or_else(|| target.clone());
         let index = if files {
-            view.worktree_data.as_ref().and_then(|data| data.file_list.iter().position(|file| file == &relative || file == &path))
+            view.worktree_data.as_ref().and_then(|data| {
+                data.file_list
+                    .iter()
+                    .position(|file| same_git_path(file, &relative, &path))
+                    .or_else(|| data.file_list.iter().position(|file| under_git_directory(file, &relative)))
+            })
         } else {
-            view.history_data
-                .as_ref()
-                .and_then(|data| data.file_list.iter().position(|file| file.path == relative || file.path == path))
+            view.history_data.as_ref().and_then(|data| {
+                data.file_list
+                    .iter()
+                    .position(|file| same_git_path(&file.path, &relative, &path))
+                    .or_else(|| data.file_list.iter().position(|file| under_git_directory(&file.path, &relative)))
+            })
         };
         let Some(index) = index else { return };
         self.select_file(index, cx);
@@ -1502,7 +1517,7 @@ pub(super) fn navigation_copy_items(repository_root: &Path, workspace_root: &Pat
     if let Some(workspace_relative) = crate::paths::workspace_relative(workspace_root, absolute) {
         item_list.push(copy_path_item("Copy Workspace Path", workspace_relative));
     }
-    item_list.push(copy_path_item("Copy Absolute Path", absolute.to_string_lossy().into_owned()));
+    item_list.push(copy_path_item("Copy Absolute Path", grove_platform::native_path(absolute).display().to_string()));
     item_list
 }
 
@@ -1511,9 +1526,9 @@ pub(super) fn navigation_branch_group(branch: Option<String>) -> Vec<MenuItem> {
     branch.into_iter().map(|branch| copy_path_item("Copy Branch Name", branch)).collect()
 }
 
-/// The interaction group: reveal a path in Finder or an installed editor.
+/// The interaction group: reveal a path in the system file manager or an installed editor.
 pub(super) fn navigation_reveal_group(path: &Path) -> Vec<MenuItem> {
-    let mut item_list = vec![MenuItem::new("Reveal in Finder").on_click({
+    let mut item_list = vec![MenuItem::new(grove_platform::REVEAL_LABEL).on_click({
         let path = path.to_path_buf();
         move |_, _| reveal_path(&path)
     })];
@@ -1580,9 +1595,9 @@ fn blame_view(id: impl Into<gpui_kit::ElementId>, source: &str, blame: &[BlameLi
     Some(BlameView::sparse(id, source.to_string(), owners, blames).layout(layout).font_family(cx.theme().mono_family.clone()))
 }
 
-/// Shows a path in Finder; Grove is a macOS-only application.
+/// Reveals a path in the system file manager.
 fn reveal_path(path: &Path) {
-    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    grove_platform::reveal_path(path);
 }
 
 #[derive(Clone, Copy)]
@@ -1621,14 +1636,12 @@ impl ExternalEditor {
 
     fn url(self, path: &Path) -> String {
         let mut encoded = percent_encode_url_path(path);
+        if path.is_dir() && !encoded.ends_with('/') {
+            encoded.push('/');
+        }
         match self {
             Self::Idea => format!("idea://open?file={encoded}"),
-            Self::VSCode => {
-                if path.is_dir() && !encoded.ends_with('/') {
-                    encoded.push('/');
-                }
-                format!("vscode://file{encoded}")
-            }
+            Self::VSCode => format!("vscode://file{encoded}"),
             Self::Zed => format!("zed://file{encoded}"),
         }
     }
@@ -1640,12 +1653,27 @@ fn external_editor_available(editor: ExternalEditor) -> bool {
     available[editor.index()]
 }
 
+fn external_editor_path(path: &Path) -> String {
+    let native = grove_platform::native_path(path);
+    let slash = native.to_string_lossy().replace('\\', "/");
+    let path_text = if let Some(rest) = slash.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else if let Some(rest) = slash.strip_prefix("//?/") {
+        rest.to_owned()
+    } else {
+        slash
+    };
+    if path_text.starts_with('/') { path_text } else { format!("/{path_text}") }
+}
+
 fn percent_encode_url_path(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut encoded = String::new();
-    for &byte in path.as_os_str().as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+    let normalized = external_editor_path(path);
+    let bytes = normalized.as_bytes();
+    let mut encoded = String::with_capacity(normalized.len());
+    for (index, &byte) in bytes.iter().enumerate() {
+        let drive_colon = byte == b':' && index == 2 && bytes.first() == Some(&b'/') && bytes.get(1).is_some_and(|prefix| prefix.is_ascii_alphabetic());
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') || drive_colon {
             encoded.push(byte as char);
         } else {
             encoded.push('%');

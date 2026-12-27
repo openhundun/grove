@@ -1,10 +1,11 @@
 //! Explicit fetch action; the regular read request bus remains read-only.
+use grove_platform::canonicalize_path;
 use grove_platform::fetch_git_command;
 use std::path::Path;
 
 /// Runs `git fetch --all` in the repository containing `path`.
 pub fn fetch_all(path: &Path) -> Result<(), String> {
-    let path = path.canonicalize().map_err(|error| format!("{}: {error}", path.display()))?;
+    let path = canonicalize_path(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let output = fetch_git_command(&path).args(["fetch", "--all"]).output().map_err(|error| format!("{}: {error}", path.display()))?;
     if output.status.success() {
         return Ok(());

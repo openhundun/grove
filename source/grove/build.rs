@@ -22,4 +22,12 @@ fn main() {
 
     println!("cargo:rustc-env=GROVE_MATERIAL_ICON_DIR={}", icon_dir.display());
     println!("cargo:rustc-env=GROVE_MATERIAL_MANIFEST_PATH={}", manifest_path.display());
+
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_resource::compile("assets/grove.rc", embed_resource::ParamsIncludeDirs(["assets"]))
+            .manifest_optional()
+            .expect("failed to embed the Windows icon resource");
+        println!("cargo:rerun-if-changed=assets/grove.rc");
+        println!("cargo:rerun-if-changed=assets/app-icon.ico");
+    }
 }

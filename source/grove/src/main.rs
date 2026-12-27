@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 
 mod fs_watch;
@@ -10,6 +12,7 @@ mod terminal_session;
 mod ui;
 mod workspace_state;
 
+#[cfg(target_os = "macos")]
 use crate::metrics::CHROME;
 use gpui_kit::component::Theme;
 use gpui_kit::component::ThemeMode;
@@ -26,6 +29,7 @@ use ui::ToggleDock;
 
 actions!(grove, [Quit]);
 
+#[cfg(target_os = "macos")]
 const MACOS_TRAFFIC_LIGHT_BUTTON_HEIGHT: f32 = 16.;
 
 fn main() {
@@ -47,23 +51,25 @@ fn main() {
         Theme::update(cx, |theme| {
             theme.font_family = grove_platform::SYSTEM_FONT.into();
             theme.font_size = px(12.);
-            theme.mono_font_family = "Maple Mono NF CN".into();
+            theme.mono_font_family = grove_platform::MONO_FONT.into();
             theme.mono_font_size = px(10.);
         });
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([
+        let mut key_binding_list = vec![
             KeyBinding::new(grove_platform::QUIT_KEY, Quit, None),
             KeyBinding::new(grove_platform::MODE_KEY_LIST[0], ChangesMode, Some("Grove")),
             KeyBinding::new(grove_platform::MODE_KEY_LIST[1], FilesMode, Some("Grove")),
             KeyBinding::new(grove_platform::MODE_KEY_LIST[2], TerminalMode, Some("Grove")),
             KeyBinding::new(grove_platform::MODE_KEY_LIST[3], HistoryMode, Some("Grove")),
-            KeyBinding::new("cmd-j", ToggleDock, Some("Grove")),
+            KeyBinding::new(grove_platform::TOGGLE_DOCK_KEY, ToggleDock, Some("Grove")),
             KeyBinding::new("ctrl-`", TerminalMode, Some("Grove")),
             // Ghostty's new-tab key opens another terminal session here; ctrl-t stays for parity.
-            KeyBinding::new("cmd-t", NewTerminal, Some("Grove")),
-            KeyBinding::new("ctrl-t", NewTerminal, Some("Grove")),
-            KeyBinding::new("cmd-f", FindInFile, Some("Grove")),
-        ]);
+            KeyBinding::new(grove_platform::NEW_TERMINAL_KEY, NewTerminal, Some("Grove")),
+        ];
+        #[cfg(target_os = "macos")]
+        key_binding_list.push(KeyBinding::new("ctrl-t", NewTerminal, Some("Grove")));
+        key_binding_list.push(KeyBinding::new(grove_platform::FIND_IN_FILE_KEY, FindInFile, Some("Grove")));
+        cx.bind_keys(key_binding_list);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -75,7 +81,10 @@ fn main() {
         options.window_min_size = Some(size(px(960.), px(620.)));
         if let Some(titlebar) = options.titlebar.as_mut() {
             titlebar.title = Some("Grove".into());
-            titlebar.traffic_light_position = Some(point(px(9.0), px((CHROME - MACOS_TRAFFIC_LIGHT_BUTTON_HEIGHT) / 2.0)));
+            #[cfg(target_os = "macos")]
+            {
+                titlebar.traffic_light_position = Some(point(px(9.0), px((CHROME - MACOS_TRAFFIC_LIGHT_BUTTON_HEIGHT) / 2.0)));
+            }
         }
         gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Grove::new(root_list, window, cx))).detach_and_log_err(cx);
         cx.activate(true);
@@ -100,7 +109,7 @@ fn configure_ely(cx: &mut App) {
     ElyTheme::set_mode_now(Mode::Light, cx);
     let theme = cx.global_mut::<ElyTheme>();
     theme.font_family = grove_platform::SYSTEM_FONT.into();
-    theme.mono_family = "Maple Mono NF CN".into();
+    theme.mono_family = grove_platform::MONO_FONT.into();
     theme.font_scale = 160. / (13. * 12.);
     theme.radius_scale = 0.5;
     theme.density = Density::Compact;
@@ -113,7 +122,7 @@ fn workspace_root_list() -> Result<Vec<PathBuf>, String> {
         root_list.push(std::env::current_dir().map_err(|error| error.to_string())?);
     }
     for root in &mut root_list {
-        *root = root.canonicalize().map_err(|error| format!("{}: {error}", root.display()))?;
+        *root = grove_platform::canonicalize_path(root).map_err(|error| format!("{}: {error}", root.display()))?;
         if !root.is_dir() {
             return Err(format!("{} is not a directory", root.display()));
         }

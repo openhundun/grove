@@ -32,7 +32,11 @@ impl Grove {
                                 .gap(px(SPACE_1))
                                 .overflow_x_scroll()
                                 .children(self.workspace_list.iter().enumerate().map(|(index, workspace)| {
-                                    let label = workspace.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                                    let label = workspace
+                                        .root
+                                        .file_name()
+                                        .map(|name| name.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| grove_platform::native_path(&workspace.root).display().to_string());
                                     let workspace_id = workspace.id;
                                     let close_label = format!("Close workspace {label}");
                                     h_flex()
@@ -243,7 +247,7 @@ impl Grove {
                 Ok(Ok(Some(path_list))) => {
                     let Some(root) = path_list.into_iter().next() else { return };
                     cx.background_spawn(async move {
-                        let root = root.canonicalize().map_err(|error| format!("{}: {error}", root.display()))?;
+                        let root = grove_platform::canonicalize_path(&root).map_err(|error| format!("{}: {error}", root.display()))?;
                         if !root.is_dir() {
                             return Err(format!("{} is not a directory", root.display()));
                         }

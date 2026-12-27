@@ -1,5 +1,6 @@
 //! Filesystem adapter: discovery and bounded reads only; no mutation API exists.
 use grove_core::data::FileContent;
+use grove_platform::canonicalize_path;
 use std::fs;
 use std::io::Read;
 use std::path::Component;
@@ -10,8 +11,8 @@ use std::sync::Arc;
 pub const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
 
 pub fn within(root: &Path, path: &Path) -> Result<PathBuf, String> {
-    let root = root.canonicalize().map_err(|error| error.to_string())?;
-    let path = path.canonicalize().map_err(|error| format!("{}: {error}", path.display()))?;
+    let root = canonicalize_path(root).map_err(|error| error.to_string())?;
+    let path = canonicalize_path(path).map_err(|error| format!("{}: {error}", path.display()))?;
     if !path.starts_with(&root) {
         return Err("Path is outside this workspace".into());
     }
@@ -67,7 +68,7 @@ pub fn content(byte_list: Vec<u8>) -> FileContent {
 }
 
 pub fn repository_candidates(root: &Path) -> Result<(Vec<PathBuf>, Vec<String>), String> {
-    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let root = canonicalize_path(root).map_err(|error| error.to_string())?;
     let mut candidate_list = Vec::new();
     let mut warning_list = Vec::new();
     let mut pending_list = vec![root.clone()];

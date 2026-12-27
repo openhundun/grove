@@ -1,4 +1,4 @@
-//! Native process, path, shell, and UI conventions. Only macOS is implemented.
+//! Native process, path, shell, and UI conventions.
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -12,8 +12,13 @@ mod process;
 #[cfg(target_os = "macos")]
 pub use process::{process_cwd, process_name};
 
-#[cfg(not(target_os = "macos"))]
-compile_error!("Grove currently supports macOS only; implement a native platform module before enabling another target.");
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::*;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+compile_error!("Grove currently supports macOS and Windows only; implement a native platform module before enabling another target.");
 
 /// Launch settings only; a session's cwd does not restrict later shell commands.
 pub struct ShellLaunch {

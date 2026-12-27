@@ -60,7 +60,7 @@ impl Session {
 
     pub fn observe_title(&mut self, title: Option<SharedString>, _cx: &App) -> bool {
         let previous = self.display_title().to_owned();
-        self.title.osc = title;
+        self.title.osc = title.map(normalize_program_title);
         previous != self.display_title()
     }
 
@@ -146,6 +146,24 @@ impl Session {
         session.observe_title(title, cx);
         session
     }
+}
+
+#[cfg(target_os = "windows")]
+fn normalize_program_title(title: SharedString) -> SharedString {
+    let text: &str = title.as_ref();
+    if text.to_ascii_lowercase().ends_with(".exe") {
+        if let Some((_, name)) = text.rsplit_once('\\') {
+            if !name.is_empty() {
+                return name.to_owned().into();
+            }
+        }
+    }
+    title
+}
+
+#[cfg(not(target_os = "windows"))]
+fn normalize_program_title(title: SharedString) -> SharedString {
+    title
 }
 
 #[cfg(test)]

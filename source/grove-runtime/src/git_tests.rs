@@ -277,8 +277,9 @@ fn full_context_preserves_renamed_deleted_and_untracked_content_and_metadata() {
         assert!(matches!(&mode.content, FileContent::Text(source) if source.as_ref() == "unchanged mode text\n"));
     }
     let untracked_source = format!("{}last untracked line", source.replace('\n', "\r\n"));
-    fixture.write("new\tfile.txt", &untracked_source);
-    let data = fixture.file(Revision::Unstaged, "new\tfile.txt");
+    let untracked_name = if cfg!(windows) { "new file.txt" } else { "new\tfile.txt" };
+    fixture.write(untracked_name, &untracked_source);
+    let data = fixture.file(Revision::Unstaged, untracked_name);
     assert_full_patch(&data, "", &untracked_source);
     assert!(data.notice.is_none());
 }
@@ -385,7 +386,7 @@ fn diff_blame_attributes_each_side_at_its_own_revision() {
 #[test]
 fn filesystem_blame_maps_committed_and_modified_utf8_working_lines() {
     let fixture = GitFixture::new();
-    let name = "space 名\nfile.txt";
+    let name = if cfg!(windows) { "space 名 file.txt" } else { "space 名\nfile.txt" };
     let original = "unchanged α\nreplace me\nunchanged 終\nlast without newline";
     fixture.write(name, original);
     let oid = fixture.commit("initial UTF-8 summary 摘要");
@@ -562,7 +563,7 @@ fn discovery_sees_a_worktree_created_after_the_first_read() {
         .iter()
         .find(|worktree| worktree.branch.as_deref() == Some("feature"))
         .unwrap();
-    assert_eq!(worktree.path, fixture.path.join("feature").canonicalize().unwrap());
+    assert_eq!(worktree.path, grove_platform::canonicalize_path(&fixture.path.join("feature")).unwrap());
 }
 
 #[test]

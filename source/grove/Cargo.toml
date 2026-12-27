@@ -20,3 +20,6 @@ regex          = { workspace = true }
 rust-embed     = { workspace = true }
 serde_json     = { workspace = true }
 smol           = { workspace = true }
+
+[build-dependencies]
+embed-resource = "=3.0.12"

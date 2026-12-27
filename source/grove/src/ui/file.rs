@@ -31,10 +31,15 @@ enum FileTreeNodeKind {
     File { original_index: usize },
 }
 
+fn relative_text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
+}
+
 impl FileTreeNode {
     fn new(path: PathBuf, parent: &Path, depth: usize, directory_depth: usize, kind: FileTreeNodeKind) -> Self {
-        let name = path.strip_prefix(parent).unwrap_or(&path).to_string_lossy().into_owned().into();
-        let display = path.to_string_lossy().into_owned().into();
+        let name = relative_text(path.strip_prefix(parent).unwrap_or(&path)).into();
+        let display = relative_text(&path).into();
         Self { path, name, display, depth, directory_depth, kind }
     }
 

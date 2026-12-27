@@ -5,6 +5,7 @@
 //! Files 预览的 blame 只查询一次，以已读取文本通过 stdin 对照 HEAD；无法逐行对应时显示提示，不借用历史行归属。
 use crate::fs;
 use grove_core::data::*;
+use grove_platform::canonicalize_path;
 use grove_platform::git_path_bytes;
 use grove_platform::path_from_git_bytes;
 use grove_platform::read_only_git_command;
@@ -41,11 +42,11 @@ fn text(byte_list: Vec<u8>) -> Result<String, String> {
     String::from_utf8(byte_list).map_err(|_| "Git metadata is not UTF-8".into())
 }
 fn line(path: &Path, argument_list: &[&str]) -> Result<String, String> {
-    Ok(text(run(path, argument_list)?)?.trim_end_matches('\n').to_owned())
+    Ok(text(run(path, argument_list)?)?.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 pub fn discover(root: &Path) -> Result<WorkspaceSnapshot, String> {
-    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let root = canonicalize_path(root).map_err(|error| error.to_string())?;
     let (candidate_list, mut warning_list) = fs::repository_candidates(&root)?;
     let mut repository_map = BTreeMap::<PathBuf, RepositorySnapshot>::new();
     for candidate in candidate_list {
@@ -74,9 +75,9 @@ pub fn discover(root: &Path) -> Result<WorkspaceSnapshot, String> {
             }
         };
         let mut worktree_list = parse_worktrees(&listing);
-        worktree_list.retain(|worktree| worktree.path.canonicalize().is_ok_and(|path| path.starts_with(&root)));
+        worktree_list.retain(|worktree| canonicalize_path(&worktree.path).is_ok_and(|path| path.starts_with(&root)));
         for worktree in &mut worktree_list {
-            worktree.path = worktree.path.canonicalize().map_err(|error| error.to_string())?;
+            worktree.path = canonicalize_path(&worktree.path).map_err(|error| error.to_string())?;
         }
         if worktree_list.is_empty() {
             continue;

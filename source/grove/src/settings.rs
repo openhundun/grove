@@ -59,7 +59,7 @@ pub struct Typography {
 
 impl Default for Typography {
     fn default() -> Self {
-        Self { font_family: "Maple Mono NF CN".into(), font_size: 10.0, font_weight: 400, line_height: 1.0 }
+        Self { font_family: grove_platform::MONO_FONT.into(), font_size: 10.0, font_weight: 400, line_height: 1.0 }
     }
 }
 
@@ -528,14 +528,19 @@ fn legacy_path_for_home(home: &Path) -> PathBuf {
 }
 
 fn home_directory() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .ok_or_else(|| "Could not locate the user's home directory for Grove settings.".to_string())?;
-    let home = PathBuf::from(home);
-    if !home.is_absolute() {
-        return Err("The user's home directory must be an absolute path to store Grove settings.".into());
+    let mut candidate = None;
+    for name in ["HOME", "USERPROFILE"] {
+        let Some(home) = std::env::var_os(name).filter(|home| !home.is_empty()) else { continue };
+        let home = PathBuf::from(home);
+        if home.is_absolute() {
+            return Ok(home);
+        }
+        candidate = Some(home);
     }
-    Ok(home)
+    match candidate {
+        Some(_) => Err("The user's home directory must be an absolute path to store Grove settings.".into()),
+        None => Err("Could not locate the user's home directory for Grove settings.".to_string()),
+    }
 }
 
 #[cfg(test)]

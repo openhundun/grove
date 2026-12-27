@@ -73,7 +73,7 @@ pub struct Watch {
 
 /// Watches `root` recursively, if the platform watcher can be created and started.
 pub fn start(root: &Path) -> Option<Watch> {
-    let root = root.canonicalize().ok()?;
+    let root = grove_platform::canonicalize_path(root).ok()?;
     let (sender, receiver) = smol::channel::unbounded();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         let Ok(event) = result else { return };

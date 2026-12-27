@@ -8,10 +8,26 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub const SYSTEM_FONT: &str = ".AppleSystemUIFont";
-pub const MONO_FONT: &str = "Menlo";
+pub const MONO_FONT: &str = "Maple Mono NF CN";
 pub const QUIT_KEY: &str = "cmd-q";
 pub const MODE_KEY_LIST: [&str; 4] = ["cmd-1", "cmd-2", "cmd-3", "cmd-4"];
 pub const MODE_LABEL_LIST: [&str; 4] = ["Changes and diff · ⌘1", "Files and preview · ⌘2", "Terminal sessions · ⌘3", "Repositories and commits · ⌘4"];
+pub const TOGGLE_DOCK_KEY: &str = "cmd-j";
+pub const NEW_TERMINAL_KEY: &str = "cmd-t";
+pub const FIND_IN_FILE_KEY: &str = "cmd-f";
+pub const REVEAL_LABEL: &str = "Reveal in Finder";
+
+pub fn canonicalize_path(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path)
+}
+
+pub fn native_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+pub fn reveal_path(path: &Path) {
+    let _ = Command::new("open").arg("-R").arg(path).spawn();
+}
 
 #[derive(Default)]
 #[repr(C)]
