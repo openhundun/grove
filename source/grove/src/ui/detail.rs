@@ -1,14 +1,15 @@
 use super::*;
-use ely_core::layout::Scrollbar;
-use ely_core::layout::ScrollbarVisibility;
+use ely_core::layout::{ScrollModel, ScrollPlace, ScrollSource, Scrollbar, ScrollbarVisibility};
 use ely_editor::FindOptions;
 use ely_editor::FindWidget;
 use ely_editor::find_all;
 use gpui::Axis;
 use gpui::Hsla;
+use gpui::Pixels;
 use gpui::ScrollStrategy;
 use gpui::rgba;
 use gpui_kit::component::Disableable as _;
+use std::rc::Rc;
 
 impl Grove {
     /// The visible detail surface a find box can search right now.
@@ -615,6 +616,49 @@ fn diff_change_rows(stretches: Rc<Vec<Stretch>>, open: Vec<usize>, folded_code: 
         .change_rows()
 }
 
+struct EditorScroll {
+    handle: gpui::ScrollHandle,
+    leading_inset: Pixels,
+}
+
+impl ScrollModel for EditorScroll {
+    fn place(&self, axis: Axis, _: &App) -> Option<ScrollPlace> {
+        let view = self.handle.bounds().size;
+        let max = self.handle.max_offset();
+        let offset = self.handle.offset();
+        let (span, reach, scrolled) = match axis {
+            Axis::Horizontal => ((view.width - self.leading_inset).max(Pixels::ZERO), max.x, -offset.x),
+            Axis::Vertical => (view.height, max.y, -offset.y),
+        };
+        if reach <= Pixels::ZERO || span <= Pixels::ZERO {
+            return None;
+        }
+        Some(ScrollPlace { span, shown: span / (span + reach), passed: (scrolled / reach).clamp(0.0, 1.0) })
+    }
+
+    fn span(&self, axis: Axis, _: &App) -> Option<Pixels> {
+        let view = self.handle.bounds().size;
+        let span = match axis {
+            Axis::Horizontal => (view.width - self.leading_inset).max(Pixels::ZERO),
+            Axis::Vertical => view.height,
+        };
+        (span > Pixels::ZERO).then_some(span)
+    }
+
+    fn set(&self, axis: Axis, ratio: f32, _: &mut App) {
+        let max = self.handle.max_offset();
+        let offset = self.handle.offset();
+        self.handle.set_offset(match axis {
+            Axis::Horizontal => gpui::point(-(max.x * ratio), offset.y),
+            Axis::Vertical => gpui::point(offset.x, -(max.y * ratio)),
+        });
+    }
+
+    fn offset(&self, _: &App) -> gpui::Point<Pixels> {
+        self.handle.offset()
+    }
+}
+
 fn editor_view(editor: &Entity<CodeEditor>, settings: &crate::settings::Settings, window: &Window, cx: &App) -> AnyElement {
     let scroll_handle = editor.read(cx).scroll_handle();
     let code_inset = editor.read(cx).code_inset(window, cx);
@@ -628,6 +672,7 @@ fn editor_view(editor: &Entity<CodeEditor>, settings: &crate::settings::Settings
     let inset = settings.editor_scrollbar_inset;
     let thickness = cx.theme().scrollbar_thickness().to_pixels(window.rem_size());
     let track = if inset { cx.theme().scrollbar_track().to_pixels(window.rem_size()) } else { thickness };
+    let horizontal_source = ScrollSource::Model(Rc::new(EditorScroll { handle: scroll_handle.clone(), leading_inset: code_inset }));
     div()
         .size_full()
         .min_w_0()
@@ -659,7 +704,7 @@ fn editor_view(editor: &Entity<CodeEditor>, settings: &crate::settings::Settings
                 .child(div().flex_none().w(code_inset).h_full().bg(cx.theme().colors.sunken))
                 .child(
                     div().relative().flex_1().min_w_0().h_full().child(
-                        Scrollbar::new(("editor-scrollbar-x", id), &scroll_handle, Axis::Horizontal)
+                        Scrollbar::new(("editor-scrollbar-x", id), horizontal_source, Axis::Horizontal)
                             .visibility(visibility)
                             .rounded(rounded)
                             .inset(inset),
