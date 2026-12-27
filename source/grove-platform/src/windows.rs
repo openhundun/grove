@@ -301,12 +301,11 @@ fn config_path_for_appdata(appdata: Option<&Path>, home: &Path) -> PathBuf {
 }
 
 pub fn normalized_program_title(title: &str) -> Option<&str> {
-    if title.to_ascii_lowercase().ends_with(".exe") {
-        if let Some((_, name)) = title.rsplit_once('\\') {
-            if !name.is_empty() {
-                return Some(name);
-            }
-        }
+    if title.to_ascii_lowercase().ends_with(".exe")
+        && let Some((_, name)) = title.rsplit_once('\\')
+        && !name.is_empty()
+    {
+        return Some(name);
     }
     None
 }
