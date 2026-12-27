@@ -20,6 +20,8 @@ pub enum DockMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistorySelection {
     Commit(usize),
+    /// An entry in the active single-file history list.
+    FileCommit(usize),
     Unstaged,
     Staged,
     Comparison,
@@ -371,6 +373,15 @@ mod tests {
         panel.query.clear();
         assert!(panel.is_collapsed(first_scope, first_path));
         assert!(!panel.is_collapsed(second_scope, second_path));
+    }
+
+    #[test]
+    fn file_commit_selection_keeps_a_file_row_selected() {
+        let mut state = WorkspaceState::default();
+        state.select_history(HistorySelection::FileCommit(2));
+        assert_eq!(state.mode, Mode::Changes);
+        assert_eq!(state.file, FileSelection::File(0));
+        assert_eq!(state.history, HistorySelection::FileCommit(2));
     }
 
     #[test]

@@ -519,7 +519,10 @@ impl Grove {
         (row_list, notice)
     }
 
-    pub(super) fn commits(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn commits(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.view().file_history_path.is_some() {
+            return self.file_history_commits(window, cx);
+        }
         let comparing = self.state().base_ref.is_some();
         let head =
             self.chrome("COMMIT")
@@ -584,8 +587,133 @@ impl Grove {
             body = body.child(self.notice(notice));
         }
         body = body.child(list);
-        v_flex().size_full().child(head).child(self.search_bar(SearchPanel::Commits, cx)).child(body)
+        v_flex().size_full().child(head).child(self.search_bar(SearchPanel::Commits, cx)).child(body).into_any_element()
     }
+
+    fn file_history_commits(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let scope = self.view().file_history_path.clone().unwrap_or_default();
+        let head = self
+            .chrome("HISTORY")
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(scope.display().to_string()))
+            .child(
+                self.icon_button("file-history-close", IconName::X, "Close file history")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_file_history(cx))),
+            )
+            .child(self.refresh_button("refresh-file-history", "Refresh file history", RefreshTarget::FileHistory, cx));
+        let query = self.state().commit_query.clone();
+        let filtering = !query.is_empty();
+        let pattern = filtering.then(|| regex::RegexBuilder::new(&query).case_insensitive(true).build());
+        let mut index_list = Vec::new();
+        let mut notice = self.view().file_history_error.clone().map(|error| format!("File history failed: {error}"));
+        if notice.is_none() {
+            if let Some(history) = &self.view().file_history {
+                if history.entry_list.is_empty() {
+                    notice = Some("No commits for this file".into());
+                } else {
+                    for (index, entry) in history.entry_list.iter().enumerate() {
+                        if !filtering || file_history_matches(pattern.as_ref(), entry) {
+                            index_list.push(index);
+                        }
+                    }
+                    if filtering && index_list.is_empty() {
+                        notice = Some("No commits match this search".into());
+                    }
+                }
+            } else {
+                notice = Some(if self.view().loading { "Reading file history…".into() } else { "No file history loaded".into() });
+            }
+        }
+        let row_height = self.commit_row_height();
+        let row_count = index_list.len();
+        let list = gpui::uniform_list(
+            "file-history-list",
+            row_count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                let mut items = Vec::with_capacity(range.end.saturating_sub(range.start));
+                for index in &index_list[range] {
+                    items.push(this.file_history_row(*index, row_height, cx));
+                }
+                items
+            }),
+        )
+        .track_scroll(&self.view().commit_scroll)
+        .flex_1()
+        .min_h_0();
+        let mut body = v_flex().flex_1().min_h_0();
+        if let Some(notice) = notice {
+            body = body.child(self.notice(notice));
+        }
+        body = body.child(list);
+        v_flex().size_full().child(head).child(self.search_bar(SearchPanel::Commits, cx)).child(body).into_any_element()
+    }
+
+    fn file_history_row(&self, entry_index: usize, row_height: f32, cx: &mut Context<Self>) -> AnyElement {
+        let Some(entry) = self.view().file_history.as_ref().and_then(|history| history.entry_list.get(entry_index)) else {
+            return div().w_full().h(px(row_height)).flex_shrink_0().into_any_element();
+        };
+        let selected = self.state().history == HistorySelection::FileCommit(entry_index);
+        let typography = &self.settings.commits;
+        h_flex()
+            .id(("file-history-commit", entry_index))
+            .w_full()
+            .role(Role::ListItem)
+            .aria_label(format!("{} · {} · {}", entry.subject, entry.author, entry.date))
+            .aria_selected(selected)
+            .h(px(row_height))
+            .flex_shrink_0()
+            .items_center()
+            .overflow_hidden()
+            .refine_style(&typography.style())
+            .line_height(relative(typography.leading()))
+            .gap(px(COLUMN_GAP))
+            .pl(px(ROW_PADDING))
+            .pr(px(ROW_PADDING))
+            .border_l_2()
+            .border_color(rgb(if selected { ACCENT } else { BG }))
+            .when(selected, |this| this.bg(rgb(SELECT)))
+            .hover(|this| this.bg(rgb(SURFACE)))
+            .cursor_pointer()
+            .child(
+                h_flex()
+                    .w(px(AUTHOR_MAX_WIDTH))
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(AVATAR_GAP))
+                    .overflow_hidden()
+                    .child(avatar_box(&entry.author, entry_index))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_color(rgb(MUTED)).child(entry.author.clone())),
+            )
+            .child(
+                div()
+                    .w(px(150.))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_family(self.settings.editor.font_family.clone())
+                    .text_color(rgb(META))
+                    .child(entry.date.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(rgb(FG))
+                    .child(entry.subject.clone()),
+            )
+            .child(div().flex_shrink_0().text_color(rgb(MUTED)).child(entry.status.to_string()))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_file_history_commit(entry_index, cx)))
+            .into_any_element()
+    }
+}
+
+fn file_history_matches(pattern: Option<&Result<regex::Regex, regex::Error>>, entry: &grove_core::data::FileHistoryEntry) -> bool {
+    pattern
+        .and_then(|result| result.as_ref().ok())
+        .is_some_and(|re| re.is_match(&entry.subject) || re.is_match(&entry.author) || re.is_match(&entry.oid))
 }
 
 /// The comparison boxes at the design width: the source branch and the two target boxes share one
@@ -811,4 +939,32 @@ fn history_graph(width: f32, span: usize, height: f32, color: gpui::Hsla) -> Any
             .size_full(),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_history_matches;
+    use grove_core::data::FileHistoryEntry;
+    use std::path::PathBuf;
+
+    #[test]
+    fn file_history_search_matches_subject_author_and_oid() {
+        let entry = FileHistoryEntry {
+            oid: "deadbeef".into(),
+            author: "Ada".into(),
+            date: "2026-12-27 00:00:00".into(),
+            subject: "Fix parsing".into(),
+            path: PathBuf::from("src/lib.rs"),
+            old_path: None,
+            status: 'M',
+        };
+        let pattern = regex::RegexBuilder::new("ada").case_insensitive(true).build();
+        assert!(file_history_matches(Some(&pattern), &entry));
+        let pattern = regex::RegexBuilder::new("DEAD").case_insensitive(true).build();
+        assert!(file_history_matches(Some(&pattern), &entry));
+        let pattern = regex::RegexBuilder::new("parsing").case_insensitive(true).build();
+        assert!(file_history_matches(Some(&pattern), &entry));
+        let pattern = regex::RegexBuilder::new("missing").case_insensitive(true).build();
+        assert!(!file_history_matches(Some(&pattern), &entry));
+    }
 }

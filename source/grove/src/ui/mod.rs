@@ -119,6 +119,7 @@ enum RefreshTarget {
     Worktree,
     History,
     File,
+    FileHistory,
 }
 
 type FileKey = (Option<Revision>, PathBuf);
@@ -152,11 +153,17 @@ struct WorkspaceView {
     history_data: Option<HistoryData>,
     /// The last read comparison range, kept while its commits are browsed so the list survives.
     compare_range: Option<CompareRange>,
+    /// The selected file whose commit history is shown in the Commits panel, when scoped.
+    file_history_path: Option<PathBuf>,
+    file_history: Option<FileHistoryData>,
+    file_history_error: Option<String>,
+    file_history_stale: bool,
     files_tree: file::FileTree,
     changes_tree: file::FileTree,
     file_map: HashMap<FileKey, FileView>,
     file_key: Option<FileKey>,
     pending_file: bool,
+    pending_file_history: bool,
     message_editor: Option<Entity<CodeEditor>>,
     selected_worktree: Option<PathBuf>,
     selected_commit: Option<String>,
@@ -207,11 +214,16 @@ impl WorkspaceView {
             graph_list: Vec::new(),
             history_data: None,
             compare_range: None,
+            file_history_path: None,
+            file_history: None,
+            file_history_error: None,
+            file_history_stale: false,
             files_tree: file::FileTree::default(),
             changes_tree: file::FileTree::default(),
             file_map: HashMap::new(),
             file_key: None,
             pending_file: false,
+            pending_file_history: false,
             message_editor: None,
             selected_worktree: None,
             selected_commit: None,
@@ -250,6 +262,7 @@ impl WorkspaceView {
             HistorySelection::Unstaged => Some(Revision::Unstaged),
             HistorySelection::Staged => Some(Revision::Staged),
             HistorySelection::Commit(index) => Some(Revision::Commit(self.worktree_data.as_ref()?.commit_list.get(index)?.oid.clone())),
+            HistorySelection::FileCommit(index) => Some(Revision::Commit(self.file_history.as_ref()?.entry_list.get(index)?.oid.clone())),
             HistorySelection::Comparison => Some(Revision::Comparison(self.state.base_ref.clone()?)),
         }
     }
@@ -758,6 +771,7 @@ impl Grove {
         view.error = None;
         view.reload_selected_after_states = None;
         view.pending_file = matches!(request, ReadRequest::File { .. });
+        view.pending_file_history = matches!(request, ReadRequest::FileHistory { .. });
         view.task = Some(cx.spawn(async move |this, cx| {
             let event = cx.background_spawn(async move { bus::execute(workspace_id, generation, request) }).await;
             let _ = this.update(cx, |this, cx| this.receive(event, cx));
@@ -838,6 +852,10 @@ impl Grove {
                     remove_file_view(&mut view.file_map, key, cx);
                 }
                 self.load_file(index, cx);
+            }
+            RefreshTarget::FileHistory => {
+                self.workspace_list[index].file_history_error = None;
+                self.request_file_history(index, cx);
             }
         }
         cx.notify();
@@ -1029,10 +1047,31 @@ impl Grove {
         let Some(index) = read_event_index(&self.workspace_list, &event) else {
             return;
         };
+        let file_history_request = self.workspace_list[index].pending_file_history;
         self.workspace_list[index].loading = false;
         self.workspace_list[index].pending_file = false;
-        self.apply_read_result(index, event.result, cx);
+        self.workspace_list[index].pending_file_history = false;
+        let result = event.result;
+        if file_history_request {
+            match result {
+                Ok(result) => self.apply_read_result(index, Ok(result), cx),
+                Err(error) => {
+                    if self.workspace_list[index].file_history_path.is_some() {
+                        self.workspace_list[index].file_history_error = Some(error);
+                        cx.notify();
+                    }
+                }
+            }
+        } else {
+            self.apply_read_result(index, result, cx);
+        }
         self.flush_pending_watch(index, cx);
+        if !self.workspace_list[index].loading && self.workspace_list[index].file_history_stale {
+            self.workspace_list[index].file_history_stale = false;
+            if self.workspace_list[index].file_history_path.is_some() {
+                self.request_file_history(index, cx);
+            }
+        }
     }
 
     /// Applies one completed read, preserving each result's follow-up request chain.
@@ -1071,6 +1110,14 @@ impl Grove {
                 let next_worktree = view.worktree().map(|worktree| worktree.path.clone());
                 if previous_worktree.is_none() || previous_worktree != next_worktree {
                     clear_file_views(&mut view.file_map, cx);
+                    let had_file_commit = matches!(view.state.history, HistorySelection::FileCommit(_));
+                    view.file_history_path = None;
+                    view.file_history = None;
+                    view.file_history_error = None;
+                    view.file_history_stale = false;
+                    if had_file_commit {
+                        view.state.select_history(HistorySelection::Unstaged);
+                    }
                 }
                 cx.notify();
                 if let Some(path) = next_worktree {
@@ -1184,9 +1231,14 @@ impl Grove {
                     }),
                     _ => None,
                 };
+                let previous_head = view.worktree_data.as_ref().and_then(|data| data.head.clone());
+                let file_history_head_changed = view.file_history_path.is_some() && previous_head.as_deref() != data.head.as_deref();
                 view.worktree_data = Some(data);
                 view.graph_list = graph_list;
                 view.commit_columns.get_mut().take();
+                if file_history_head_changed {
+                    view.file_history_stale = true;
+                }
                 if let Some(history) = history {
                     if !self.apply_history_data(index, history, cx) {
                         return;
@@ -1199,6 +1251,36 @@ impl Grove {
             ReadResult::History(data) => {
                 if !self.apply_history_data(index, data, cx) {
                     return;
+                }
+            }
+            ReadResult::FileHistory(data) => {
+                let view = &mut self.workspace_list[index];
+                if view.file_history_path.as_ref() != Some(&data.path) {
+                    return;
+                }
+                let selected_oid = match view.state.history {
+                    HistorySelection::FileCommit(entry_index) => view.file_history.as_ref().and_then(|history| history.entry_list.get(entry_index)).map(|entry| entry.oid.clone()),
+                    _ => None,
+                };
+                view.file_history = Some(data);
+                view.file_history_error = None;
+                let mut reload_history = false;
+                if let Some(oid) = selected_oid {
+                    if let Some(entry_index) = view.file_history.as_ref().and_then(|history| history.entry_list.iter().position(|entry| entry.oid == oid)) {
+                        view.state.history = HistorySelection::FileCommit(entry_index);
+                    } else {
+                        view.state.select_history(HistorySelection::Unstaged);
+                        view.selected_commit = None;
+                        view.selected_file = None;
+                        view.history_data = None;
+                        view.changes_tree = file::FileTree::default();
+                        view.file_key = None;
+                        reload_history = true;
+                    }
+                }
+                cx.notify();
+                if reload_history {
+                    self.load_history(index, cx);
                 }
             }
             ReadResult::File(mut data) => {
@@ -1428,6 +1510,10 @@ impl Grove {
         view.commit_columns.get_mut().take();
         view.history_data = None;
         view.compare_range = None;
+        view.file_history_path = None;
+        view.file_history = None;
+        view.file_history_error = None;
+        view.file_history_stale = false;
         view.files_tree = file::FileTree::default();
         view.changes_tree = file::FileTree::default();
         view.file_key = None;
@@ -1497,8 +1583,96 @@ impl Grove {
         }
         self.set_mode(Mode::Files, cx);
     }
+    fn request_file_history(&mut self, index: usize, cx: &mut Context<Self>) {
+        let view = &self.workspace_list[index];
+        let Some(file) = view.file_history_path.clone() else {
+            return;
+        };
+        let Some(path) = view.selected_worktree.clone() else {
+            return;
+        };
+        let root = view.root.clone();
+        self.request(index, ReadRequest::FileHistory { root, path, file }, cx);
+    }
+
+    fn open_file_history(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        let index = self.active;
+        let view = &mut self.workspace_list[index];
+        let same_scope = view.file_history_path.as_ref() == Some(&file);
+        if !same_scope {
+            if matches!(view.state.history, HistorySelection::FileCommit(_)) {
+                view.state.select_history(HistorySelection::Unstaged);
+                view.selected_commit = None;
+                view.selected_file = None;
+                view.history_data = None;
+                view.changes_tree = file::FileTree::default();
+                view.file_key = None;
+            }
+            view.file_history_path = Some(file);
+            view.file_history = None;
+            view.file_history_stale = false;
+        }
+        view.file_history_error = None;
+        view.state.dock_visible = true;
+        view.state.dock_mode = DockMode::History;
+        view.terminal_focus = false;
+        view.state.commit_query.clear();
+        let query_input = view.search_input_list[SearchPanel::Commits.index()].clone();
+        if let Some(input) = query_input
+            && !input.read(cx).text().is_empty()
+        {
+            input.update(cx, |input, cx| input.set_text("", cx));
+        }
+        self.request_file_history(index, cx);
+    }
+
+    fn close_file_history(&mut self, cx: &mut Context<Self>) {
+        let index = self.active;
+        let selected_file_commit = matches!(self.workspace_list[index].state.history, HistorySelection::FileCommit(_));
+        {
+            let view = &mut self.workspace_list[index];
+            view.file_history_path = None;
+            view.file_history = None;
+            view.file_history_error = None;
+            view.file_history_stale = false;
+            if view.pending_file_history {
+                view.pending_file_history = false;
+                view.loading = false;
+                view.generation += 1;
+                view.task = None;
+            }
+        }
+        if selected_file_commit {
+            self.select_history(HistorySelection::Unstaged, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn select_file_history_commit(&mut self, entry_index: usize, cx: &mut Context<Self>) {
+        let index = self.active;
+        let Some(entry) = self.workspace_list[index].file_history.as_ref().and_then(|history| history.entry_list.get(entry_index)).cloned() else {
+            return;
+        };
+        let view = &mut self.workspace_list[index];
+        view.state.history = HistorySelection::FileCommit(entry_index);
+        view.state.mode = Mode::Changes;
+        view.state.file = FileSelection::File(0);
+        view.selected_commit = None;
+        view.selected_file = Some(entry.path);
+        view.history_data = None;
+        view.changes_tree = file::FileTree::default();
+        view.file_key = None;
+        self.load_history(index, cx);
+        cx.notify();
+    }
+
     fn select_history(&mut self, selection: HistorySelection, cx: &mut Context<Self>) {
         let view = &mut self.workspace_list[self.active];
+        view.file_history_path = None;
+        view.file_history = None;
+        view.file_history_error = None;
+        view.file_history_stale = false;
         view.state.select_history(selection);
         view.selected_commit = if let HistorySelection::Commit(index) = selection {
             view.worktree_data.as_ref().and_then(|data| data.commit_list.get(index)).map(|commit| commit.oid.clone())
@@ -2259,7 +2433,8 @@ mod tests {
     use super::affected_worktree_paths;
     use super::deepest_worktree_path;
     use super::read_event_index;
-    use grove_core::data::{ReadEvent, RepositorySnapshot, WorkspaceSnapshot, WorktreeSnapshot};
+    use crate::workspace_state::HistorySelection;
+    use grove_core::data::{ReadEvent, RepositorySnapshot, Revision, WorkspaceSnapshot, WorktreeSnapshot};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -2355,6 +2530,29 @@ mod tests {
             upstream: None,
             dirty: false,
         }
+    }
+
+    #[test]
+    fn file_commit_selection_maps_its_entry_oid_to_a_commit_revision() {
+        let mut next_id = 0;
+        let settings = crate::settings::Settings::default();
+        let mut view = WorkspaceView::new(PathBuf::from("workspace"), &mut next_id, &settings);
+        view.file_history = Some(grove_core::data::FileHistoryData {
+            path: PathBuf::from("src/lib.rs"),
+            entry_list: vec![grove_core::data::FileHistoryEntry {
+                oid: "abc123".into(),
+                author: "Author".into(),
+                date: "2026-12-27 00:00:00".into(),
+                subject: "subject".into(),
+                path: PathBuf::from("src/lib.rs"),
+                old_path: None,
+                status: 'M',
+            }],
+        });
+        view.state.history = HistorySelection::FileCommit(0);
+        assert_eq!(view.revision(), Some(Revision::Commit("abc123".into())));
+        view.state.history = HistorySelection::FileCommit(1);
+        assert_eq!(view.revision(), None);
     }
 
     #[test]

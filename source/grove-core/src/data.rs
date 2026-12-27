@@ -145,6 +145,26 @@ pub struct HistoryData {
     pub compare: Option<CompareRange>,
 }
 
+/// One commit in the rename-following history of a single file.
+#[derive(Clone, Debug)]
+pub struct FileHistoryEntry {
+    pub oid: String,
+    pub author: String,
+    pub date: String,
+    pub subject: String,
+    /// The file's path at this commit, used to read its historical blob and diff.
+    pub path: PathBuf,
+    pub old_path: Option<PathBuf>,
+    pub status: char,
+}
+
+/// Newest-first commit history for one worktree-relative file path.
+#[derive(Clone, Debug)]
+pub struct FileHistoryData {
+    pub path: PathBuf,
+    pub entry_list: Vec<FileHistoryEntry>,
+}
+
 /// One branch comparison against a base ref, split the way a pull request is presented:
 /// the commits the branch adds on top of the merge base, plus how far apart the tips are.
 #[derive(Clone, Debug)]
@@ -258,6 +278,7 @@ pub enum ReadRequest {
     Worktrees { root: PathBuf, path_list: Vec<PathBuf> },
     History { root: PathBuf, path: PathBuf, revision: Revision },
     File { root: PathBuf, path: PathBuf, revision: Option<Revision>, file: PathBuf },
+    FileHistory { root: PathBuf, path: PathBuf, file: PathBuf },
 }
 
 #[derive(Clone, Debug)]
@@ -267,6 +288,7 @@ pub enum ReadResult {
     Worktrees(Vec<WorktreeSnapshot>),
     History(HistoryData),
     File(FileData),
+    FileHistory(FileHistoryData),
 }
 
 #[derive(Clone, Debug)]

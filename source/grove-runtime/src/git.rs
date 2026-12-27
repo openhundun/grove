@@ -844,6 +844,91 @@ pub fn history(root: &Path, path: &Path, revision: Revision) -> Result<HistoryDa
         }
     }
 }
+
+/// The recent rename-following commits that touched one worktree-relative file, newest first.
+pub fn file_history(root: &Path, path: &Path, file: &Path) -> Result<FileHistoryData, String> {
+    let path = fs::within(root, path)?;
+    fs::relative(file)?;
+    let argument_list = vec![
+        "log".into(),
+        "-150".into(),
+        "--follow".into(),
+        "--no-merges".into(),
+        "--topo-order".into(),
+        "--no-show-signature".into(),
+        "--no-color".into(),
+        "--date=format-local:%Y-%m-%d %H:%M:%S".into(),
+        "--format=%x1f%H%x1f%an%x1f%ad%x1f%s%x1f".into(),
+        "--name-status".into(),
+        "-z".into(),
+        "--".into(),
+    ];
+    let raw = match dynamic(&path, &argument_list, &[file.as_os_str()]) {
+        Ok(raw) => raw,
+        Err(error) if error.contains("does not have any commits yet") || error.contains("bad default revision 'HEAD'") => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let chunk_list: Vec<&[u8]> = raw.split(|byte| *byte == 0).collect();
+    let mut entry_list = Vec::new();
+    let mut current_path = file.to_path_buf();
+    let mut chunk_index = 0;
+    while chunk_index < chunk_list.len() {
+        let header = chunk_list[chunk_index];
+        chunk_index += 1;
+        if header.is_empty() {
+            continue;
+        }
+        let field_list: Vec<&[u8]> = header.strip_prefix(b"\x1f").ok_or("Unexpected Git file history record")?.split(|byte| *byte == b'\x1f').collect();
+        if field_list.len() < 4 {
+            return Err("Incomplete Git file history header".into());
+        }
+        let oid = String::from_utf8_lossy(field_list[0]).into_owned();
+        let author = String::from_utf8_lossy(field_list[1]).into_owned();
+        let date = String::from_utf8_lossy(field_list[2]).into_owned();
+        let subject = String::from_utf8_lossy(field_list[3]).into_owned();
+        let mut selected = None;
+        let mut fallback = None;
+        while chunk_index < chunk_list.len() && !chunk_list[chunk_index].starts_with(b"\x1f") {
+            let mut status_field = chunk_list[chunk_index];
+            chunk_index += 1;
+            while let Some(stripped) = status_field.strip_prefix(b"\n") {
+                status_field = stripped;
+            }
+            if status_field.is_empty() {
+                continue;
+            }
+            let status = status_field[0] as char;
+            let raw_old_path = if matches!(status, 'R' | 'C') {
+                let source = chunk_list.get(chunk_index).ok_or("Missing rename source")?;
+                chunk_index += 1;
+                Some(path_from_git_bytes(source))
+            } else {
+                None
+            };
+            let target = chunk_list.get(chunk_index).ok_or("Missing changed file path")?;
+            chunk_index += 1;
+            let changed_path = path_from_git_bytes(target);
+            let old_path = if status == 'R' { raw_old_path } else { None };
+            let record = (status, changed_path, old_path);
+            if record.1 == current_path || record.2.as_deref() == Some(current_path.as_path()) {
+                selected = Some(record);
+            } else if fallback.is_none() {
+                fallback = Some(record);
+            }
+        }
+        let Some((status, changed_path, old_path)) = selected.or(fallback) else {
+            continue;
+        };
+        if status == 'R' {
+            let old_path = old_path.ok_or("Missing rename source")?;
+            current_path = old_path.clone();
+            entry_list.push(FileHistoryEntry { oid, author, date, subject, path: changed_path, old_path: Some(old_path), status });
+        } else {
+            entry_list.push(FileHistoryEntry { oid, author, date, subject, path: current_path.clone(), old_path: None, status });
+        }
+    }
+    Ok(FileHistoryData { path: file.to_path_buf(), entry_list })
+}
 fn apply_numstat(file_list: &mut [FileChange], raw: &[u8]) {
     let mut field_iter = raw.split(|byte| *byte == 0);
     while let Some(field) = field_iter.next() {

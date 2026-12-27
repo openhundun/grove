@@ -1011,3 +1011,145 @@ fn svg_images_over_the_pixel_limit_are_unavailable() {
     let huge_viewbox = file(&fixture.path, &fixture.path, None, Path::new("huge-viewbox.svg")).unwrap();
     assert!(matches!(&huge_viewbox.content, FileContent::Unavailable(message) if message.contains("16 megapixel")));
 }
+
+#[test]
+fn file_history_lists_linear_changes_newest_first_and_skips_unrelated_commits() {
+    let fixture = GitFixture::new();
+    let name = "dir name/tracked 名.txt";
+    std::fs::create_dir_all(fixture.path.join("dir name")).unwrap();
+    fixture.write(name, "one\n");
+    let first = fixture.commit("create tracked file");
+    fixture.write("unrelated.txt", "ignored\n");
+    fixture.commit("add unrelated file");
+    fixture.write(name, "one\ntwo\n");
+    let second = fixture.commit("edit tracked file twice");
+    fixture.write("unrelated.txt", "ignored again\n");
+    fixture.commit("edit unrelated file");
+    fixture.write(name, "one\ntwo\nthree\n");
+    let third = fixture.commit("edit tracked file thrice");
+    std::fs::remove_file(fixture.path.join(name)).unwrap();
+    let deleted = fixture.commit("delete tracked file");
+    let data = file_history(&fixture.path, &fixture.path, Path::new(name)).unwrap();
+    assert_eq!(data.path, PathBuf::from(name));
+    let oid_list: Vec<&str> = data.entry_list.iter().map(|entry| entry.oid.as_str()).collect();
+    assert_eq!(oid_list, vec![deleted.as_str(), third.as_str(), second.as_str(), first.as_str()]);
+    let shape_list: Vec<(PathBuf, Option<PathBuf>, char)> = data.entry_list.iter().map(|entry| (entry.path.clone(), entry.old_path.clone(), entry.status)).collect();
+    assert_eq!(
+        shape_list,
+        vec![
+            (PathBuf::from(name), None, 'D'),
+            (PathBuf::from(name), None, 'M'),
+            (PathBuf::from(name), None, 'M'),
+            (PathBuf::from(name), None, 'A'),
+        ]
+    );
+    let subject_list: Vec<&str> = data.entry_list.iter().map(|entry| entry.subject.as_str()).collect();
+    assert_eq!(subject_list, vec!["delete tracked file", "edit tracked file thrice", "edit tracked file twice", "create tracked file"]);
+    let commit_list = commits(&fixture.path, "HEAD").unwrap();
+    for entry in &data.entry_list {
+        let summary = commit_list.iter().find(|commit| commit.oid == entry.oid).unwrap();
+        assert_eq!(entry.author, "Grove Fixture");
+        assert_eq!(entry.author, summary.author);
+        assert_eq!(entry.date, summary.date);
+        assert_eq!(entry.subject, summary.subject);
+    }
+}
+
+#[test]
+fn file_history_excludes_merge_commits() {
+    let fixture = GitFixture::new();
+    fixture.write("file.txt", "base\n");
+    let base = fixture.commit("base version");
+    fixture.write("file.txt", "main edit\n");
+    let main_edit = fixture.commit("main edit");
+    fixture.git(&["checkout", "--quiet", "-b", "topic", &base]);
+    fixture.write("file.txt", "topic edit\n");
+    let topic_edit = fixture.commit("topic edit");
+    fixture.git(&["checkout", "--quiet", "main"]);
+    let merge_output = fixture.command(&["merge", "--no-ff", "--no-commit", "topic"]);
+    assert!(!merge_output.status.success());
+    fixture.write("file.txt", "resolved\n");
+    fixture.commit("merge topic");
+    let merge = fixture.git(&["rev-parse", "HEAD"]);
+    let data = file_history(&fixture.path, &fixture.path, Path::new("file.txt")).unwrap();
+    let oid_list: Vec<&str> = data.entry_list.iter().map(|entry| entry.oid.as_str()).collect();
+    assert_eq!(data.entry_list.len(), 3);
+    assert!(oid_list.contains(&main_edit.as_str()));
+    assert!(oid_list.contains(&topic_edit.as_str()));
+    assert_eq!(oid_list.last().copied(), Some(base.as_str()));
+    assert!(!oid_list.contains(&merge.as_str()));
+}
+
+#[test]
+fn file_history_follows_rename_chain_with_original_paths_and_order() {
+    let fixture = GitFixture::new();
+    let old_source: String = (1..=10).map(|index| format!("line {index}\n")).collect();
+    fixture.write("old name.txt", &old_source);
+    let created = fixture.commit("create old file");
+    fixture.write("old name.txt", format!("{old_source}old extra\n"));
+    let edited_before = fixture.commit("edit old file");
+    fixture.git(&["mv", "old name.txt", "middle name.txt"]);
+    fixture.write("middle name.txt", format!("{old_source}old extra\nmiddle extra\n"));
+    let renamed_once = fixture.commit("rename to middle");
+    fixture.write("middle name.txt", format!("{old_source}old extra\nmiddle extra\nmiddle edit\n"));
+    let edited_middle = fixture.commit("edit middle file");
+    std::fs::create_dir_all(fixture.path.join("new dir")).unwrap();
+    fixture.git(&["mv", "middle name.txt", "new dir/new 名.txt"]);
+    let renamed_twice = fixture.commit("rename into new dir");
+    fixture.write("new dir/new 名.txt", format!("{old_source}old extra\nmiddle extra\nmiddle edit\nfinal\n"));
+    let edited_after = fixture.commit("edit new file");
+    let data = file_history(&fixture.path, &fixture.path, Path::new("new dir/new 名.txt")).unwrap();
+    assert_eq!(data.path, PathBuf::from("new dir/new 名.txt"));
+    let shape_list: Vec<(String, PathBuf, Option<PathBuf>, char)> = data
+        .entry_list
+        .iter()
+        .map(|entry| (entry.oid.clone(), entry.path.clone(), entry.old_path.clone(), entry.status))
+        .collect();
+    assert_eq!(
+        shape_list,
+        vec![
+            (edited_after, PathBuf::from("new dir/new 名.txt"), None, 'M'),
+            (renamed_twice, PathBuf::from("new dir/new 名.txt"), Some(PathBuf::from("middle name.txt")), 'R'),
+            (edited_middle, PathBuf::from("middle name.txt"), None, 'M'),
+            (renamed_once, PathBuf::from("middle name.txt"), Some(PathBuf::from("old name.txt")), 'R'),
+            (edited_before, PathBuf::from("old name.txt"), None, 'M'),
+            (created, PathBuf::from("old name.txt"), None, 'A'),
+        ]
+    );
+    assert_eq!(data.entry_list[1].subject, "rename into new dir");
+    assert_eq!(data.entry_list[3].subject, "rename to middle");
+    assert_eq!(data.entry_list[1].author, "Grove Fixture");
+    assert_eq!(data.entry_list[3].author, "Grove Fixture");
+}
+
+#[test]
+fn file_history_returns_empty_history_for_unborn_and_untracked_files() {
+    let fixture = GitFixture::new();
+    fixture.write("untracked.txt", "not committed\n");
+    let unborn = file_history(&fixture.path, &fixture.path, Path::new("untracked.txt")).unwrap();
+    assert_eq!(unborn.path, PathBuf::from("untracked.txt"));
+    assert!(unborn.entry_list.is_empty());
+    std::fs::remove_file(fixture.path.join("untracked.txt")).unwrap();
+    fixture.write("tracked.txt", "one\n");
+    let root = fixture.commit("root commit");
+    fixture.write("untracked.txt", "still not committed\n");
+    let untracked = file_history(&fixture.path, &fixture.path, Path::new("untracked.txt")).unwrap();
+    assert_eq!(untracked.path, PathBuf::from("untracked.txt"));
+    assert!(untracked.entry_list.is_empty());
+    let tracked = file_history(&fixture.path, &fixture.path, Path::new("tracked.txt")).unwrap();
+    assert_eq!(tracked.entry_list.len(), 1);
+    assert_eq!(tracked.entry_list[0].oid, root);
+    assert_eq!(tracked.entry_list[0].status, 'A');
+}
+
+#[test]
+fn file_history_rejects_outside_worktrees_and_invalid_relative_paths() {
+    let fixture = GitFixture::new();
+    fixture.write("file.txt", "one\n");
+    fixture.commit("root");
+    assert!(file_history(&fixture.path, &std::env::temp_dir(), Path::new("file.txt")).is_err());
+    assert!(file_history(&fixture.path, &fixture.path, Path::new("../outside.txt")).is_err());
+    assert!(file_history(&fixture.path, &fixture.path, Path::new("/absolute.txt")).is_err());
+    assert!(file_history(&fixture.path, &fixture.path, Path::new("")).is_err());
+    assert!(file_history(&fixture.path, &fixture.path, Path::new("dir/../file.txt")).is_err());
+}

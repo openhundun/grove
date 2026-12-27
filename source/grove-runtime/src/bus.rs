@@ -11,6 +11,7 @@ pub fn execute(workspace: usize, generation: u64, request: ReadRequest) -> ReadE
         ReadRequest::Worktrees { root, path_list } => git::worktree_states(&root, &path_list).map(ReadResult::Worktrees),
         ReadRequest::History { root, path, revision } => git::history(&root, &path, revision).map(ReadResult::History),
         ReadRequest::File { root, path, revision, file } => git::file(&root, &path, revision, &file).map(ReadResult::File),
+        ReadRequest::FileHistory { root, path, file } => git::file_history(&root, &path, &file).map(ReadResult::FileHistory),
     };
     ReadEvent { workspace, generation, result }
 }

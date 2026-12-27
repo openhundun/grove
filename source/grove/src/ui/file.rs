@@ -555,6 +555,13 @@ impl Grove {
                                 let _ = owner.update(cx, |this, cx| this.spawn_terminal(path.clone(), window, cx));
                             }
                         }),
+                        MenuItem::new("Show File History").on_click({
+                            let owner = cx.weak_entity();
+                            let path = node.path.clone();
+                            move |_, cx| {
+                                let _ = owner.update(cx, |this, cx| this.open_file_history(path.clone(), cx));
+                            }
+                        }),
                     ],
                     navigation_reveal_group(&absolute_path),
                 ]);
