@@ -817,7 +817,10 @@ impl Grove {
     fn refresh_on_activation(&mut self, cx: &mut Context<Self>) {
         let index = self.active;
         let view = &self.workspace_list[index];
-        if view.watching && !view.watch_dirty {
+        if view.loading {
+            return;
+        }
+        if view.watching && !view.watch_dirty && !view.repository_dirty {
             return;
         }
         let discover = view.repository_dirty || !view.watching;
@@ -826,6 +829,9 @@ impl Grove {
         if discover {
             self.refresh(index, cx);
         } else {
+            if let Some(key) = self.workspace_list[index].file_key.clone() {
+                self.workspace_list[index].file_map.remove(&key);
+            }
             self.reload_worktree(index, cx);
         }
     }
@@ -836,7 +842,13 @@ impl Grove {
         };
         self.workspace_list[index].loading = false;
         self.workspace_list[index].pending_file = false;
-        let result = match event.result {
+        self.apply_read_result(index, event.result, cx);
+        self.flush_pending_watch(index, cx);
+    }
+
+    /// Applies one completed read, preserving each result's follow-up request chain.
+    fn apply_read_result(&mut self, index: usize, result: Result<ReadResult, String>, cx: &mut Context<Self>) {
+        let result = match result {
             Ok(result) => result,
             Err(error) => {
                 self.workspace_list[index].error = Some(error);
@@ -935,39 +947,35 @@ impl Grove {
                     }
                 }
                 let graph_list = commit::graph_rows(&data.commit_list);
+                let history = match view.state.history {
+                    HistorySelection::Unstaged => Some(HistoryData {
+                        revision: Revision::Unstaged,
+                        message: String::new(),
+                        file_list: data.unstaged_list.clone(),
+                        compare: None,
+                    }),
+                    HistorySelection::Staged => Some(HistoryData {
+                        revision: Revision::Staged,
+                        message: String::new(),
+                        file_list: data.staged_list.clone(),
+                        compare: None,
+                    }),
+                    _ => None,
+                };
                 view.worktree_data = Some(data);
                 view.graph_list = graph_list;
-                self.load_history(index, cx);
+                if let Some(history) = history {
+                    if !self.apply_history_data(index, history, cx) {
+                        return;
+                    }
+                } else {
+                    self.load_history(index, cx);
+                }
             }
             ReadResult::History(data) => {
-                let view = &mut self.workspace_list[index];
-                if view.revision().as_ref() != Some(&data.revision) {
+                if !self.apply_history_data(index, data, cx) {
                     return;
                 }
-                // A status/tree refresh must not remount an unchanged message editor.
-                if view.history_data.as_ref().is_none_or(|history| history.message != data.message) {
-                    view.message_editor = None;
-                }
-                if let Some(compare) = data.compare.clone() {
-                    view.compare_range = Some(compare);
-                }
-                let selected = view
-                    .selected_file
-                    .as_ref()
-                    .and_then(|path| data.file_list.iter().position(|file| &file.path == path))
-                    .unwrap_or_else(|| view.state.file.file_index().unwrap_or(0).min(data.file_list.len().saturating_sub(1)));
-                if !matches!(view.state.file, FileSelection::Message) {
-                    // A change that vanished outside Grove (reverted or deleted) hands the selection
-                    // to its nearest surviving row instead of leaving a stale preview behind.
-                    view.state.file = FileSelection::File(selected);
-                    view.selected_file = data.file_list.get(selected).map(|file| file.path.clone());
-                }
-                let Some(worktree) = view.selected_worktree.as_deref() else {
-                    return;
-                };
-                view.changes_tree = file::FileTree::from_paths(worktree, data.file_list.iter().map(|file| file.path.as_path()));
-                view.history_data = Some(data);
-                self.load_file(index, cx);
             }
             ReadResult::File(data) => {
                 let view = &mut self.workspace_list[index];
@@ -996,6 +1004,63 @@ impl Grove {
             }
         }
         cx.notify();
+    }
+
+    /// Applies history data to the workspace; returns whether it matched the current selection.
+    fn apply_history_data(&mut self, index: usize, data: HistoryData, cx: &mut Context<Self>) -> bool {
+        let view = &mut self.workspace_list[index];
+        if view.revision().as_ref() != Some(&data.revision) {
+            return false;
+        }
+        // A status/tree refresh must not remount an unchanged message editor.
+        if view.history_data.as_ref().is_none_or(|history| history.message != data.message) {
+            view.message_editor = None;
+        }
+        if let Some(compare) = data.compare.clone() {
+            view.compare_range = Some(compare);
+        }
+        let selected = view
+            .selected_file
+            .as_ref()
+            .and_then(|path| data.file_list.iter().position(|file| &file.path == path))
+            .unwrap_or_else(|| view.state.file.file_index().unwrap_or(0).min(data.file_list.len().saturating_sub(1)));
+        if !matches!(view.state.file, FileSelection::Message) {
+            // A change that vanished outside Grove (reverted or deleted) hands the selection
+            // to its nearest surviving row instead of leaving a stale preview behind.
+            view.state.file = FileSelection::File(selected);
+            view.selected_file = data.file_list.get(selected).map(|file| file.path.clone());
+        }
+        let Some(worktree) = view.selected_worktree.as_deref() else {
+            return false;
+        };
+        view.changes_tree = file::FileTree::from_paths(worktree, data.file_list.iter().map(|file| file.path.as_path()));
+        view.history_data = Some(data);
+        self.load_file(index, cx);
+        true
+    }
+
+    /// Replays watcher batches queued while a read was loading once the request chain is idle.
+    fn flush_pending_watch(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.workspace_list.get(index).is_none_or(|view| view.loading) {
+            return;
+        }
+        let (repository_dirty, watch_dirty) = {
+            let view = &self.workspace_list[index];
+            (view.repository_dirty, view.watch_dirty)
+        };
+        if !repository_dirty && !watch_dirty {
+            return;
+        }
+        self.workspace_list[index].repository_dirty = false;
+        self.workspace_list[index].watch_dirty = false;
+        if repository_dirty {
+            self.refresh(index, cx);
+        } else {
+            if let Some(key) = self.workspace_list[index].file_key.clone() {
+                self.workspace_list[index].file_map.remove(&key);
+            }
+            self.reload_worktree(index, cx);
+        }
     }
     fn load_history(&mut self, index: usize, cx: &mut Context<Self>) {
         let view = &self.workspace_list[index];

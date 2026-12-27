@@ -165,6 +165,7 @@ impl Grove {
         self.tab_drag = None;
         window.focus(&self.focus, cx);
         cx.notify();
+        self.refresh_on_activation(cx);
     }
 
     /// Reorders workspace tabs under a live tab drag, keeping the active tab identity selected.
@@ -266,6 +267,7 @@ impl Grove {
                     } else {
                         let index = this.workspace_list.len();
                         this.workspace_list.push(WorkspaceView::new(root, &mut this.next_workspace_id, &this.settings));
+                        this.watch_workspace(index, cx);
                         this.refresh(index, cx);
                         index
                     };
