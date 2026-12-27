@@ -877,15 +877,20 @@ impl Grove {
                 if view.selected_worktree.as_ref() != Some(&data.path) {
                     return;
                 }
-                // A target removed outside Grove (branch deleted, remote pruned) falls back to
-                // the local view instead of holding a stale comparison.
-                let target_exists = view.state.base_ref.as_ref().is_none_or(|reference| data.base_ref_list.iter().any(|base| &base.reference == reference));
+                // A target removed outside Grove (branch deleted, remote pruned) or no longer a
+                // remote branch falls back to the local view instead of holding a stale comparison.
+                let target_exists = view
+                    .state
+                    .base_ref
+                    .as_ref()
+                    .is_none_or(|reference| data.base_ref_list.iter().any(|base| &base.reference == reference && base.remote.is_some()));
                 if !target_exists {
                     view.state.base_ref = None;
                     view.compare_range = None;
                 }
-                // The target repository starts at `origin`; a user choice that this read no longer
-                // publishes (remote removed) falls back to that default.
+                // The target remote starts at `origin`; a user choice that this read no longer
+                // publishes (remote removed), or no choice when a remote appears, falls back to
+                // that default.
                 if !view.state.target_remote_chosen {
                     view.state.target_remote = data.default_compare_repository();
                     view.state.target_remote_chosen = true;

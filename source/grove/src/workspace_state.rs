@@ -124,9 +124,10 @@ pub struct WorkspaceState {
     pub commit_query: String,
     /// The explicitly chosen comparison base; `None` shows this checkout's own changes.
     pub base_ref: Option<String>,
-    /// The repository group the target menus list, `None` for this checkout; chosen by the user.
+    /// The git remote whose branches the target menus list; `None` when no remote is selected or
+    /// no remote publishes branches.
     pub target_remote: Option<String>,
-    /// Whether `target_remote` is a user choice; until then the read seeds the default group.
+    /// Whether `target_remote` is a user choice; until then the read seeds the default remote.
     pub target_remote_chosen: bool,
     pub col_ratio: f32,
     pub row_ratio: f32,

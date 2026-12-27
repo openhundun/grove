@@ -65,9 +65,10 @@ pub struct CommitSummary {
     pub deletions: Option<usize>,
 }
 
-/// One possible comparison target: a branch in the local repository, or a branch a remote
-/// publishes. The remote name is the pull request's repository dimension; `None` is the local
-/// repository itself.
+/// One possible comparison base: a branch in the local repository, or a branch a remote
+/// publishes. Local refs remain in `WorktreeData::base_ref_list` for baseline selection, but
+/// only remote branches are exposed as selectable comparison targets. The remote name is the
+/// pull request's repository dimension; `None` is the local repository itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompareBase {
     /// The ref name, such as `main` or `origin/main`.
@@ -87,41 +88,40 @@ pub struct WorktreeData {
     pub unstaged_list: Vec<FileChange>,
     pub staged_list: Vec<FileChange>,
     pub commit_list: Vec<CommitSummary>,
-    /// Comparison targets, the pull request baseline first.
+    /// Comparison bases, the pull request baseline first; includes local branches internally.
     pub base_ref_list: Vec<CompareBase>,
     pub file_list: Vec<PathBuf>,
     pub warning_list: Vec<String>,
 }
 
 impl WorktreeData {
-    /// The distinct comparison repository groups in menu order: this checkout, then each remote
-    /// that publishes a branch. `remote` is the repository dimension; `None` is this checkout.
-    pub fn compare_repository_list(&self) -> Vec<Option<String>> {
-        let mut group_list: Vec<Option<String>> = Vec::new();
+    /// The distinct git remotes that publish at least one comparison branch, in first-seen menu
+    /// order. Local branches are never included.
+    pub fn compare_repository_list(&self) -> Vec<String> {
+        let mut remote_list: Vec<String> = Vec::new();
         for base in &self.base_ref_list {
-            if !group_list.contains(&base.remote) {
-                group_list.push(base.remote.clone());
+            let Some(remote) = &base.remote else { continue };
+            if !remote_list.contains(remote) {
+                remote_list.push(remote.clone());
             }
         }
-        group_list
+        remote_list
     }
 
-    /// Whether the group publishes at least one branch to compare against.
+    /// Whether the given remote publishes at least one branch to compare against. `None` is never
+    /// a remote repository and always returns false.
     pub fn has_compare_repository(&self, remote: &Option<String>) -> bool {
-        self.base_ref_list.iter().any(|base| &base.remote == remote)
+        remote.as_ref().is_some_and(|remote| self.base_ref_list.iter().any(|base| base.remote.as_ref() == Some(remote)))
     }
 
-    /// The target repository shown before one is chosen: `origin` when this checkout has it,
-    /// otherwise this checkout itself, otherwise the first remote that has branches.
+    /// The target remote shown before one is chosen: `origin` when it publishes branches,
+    /// otherwise the first remote that does, otherwise `None`.
     pub fn default_compare_repository(&self) -> Option<String> {
-        let group_list = self.compare_repository_list();
-        if group_list.iter().any(|group| group.as_deref() == Some("origin")) {
+        let remote_list = self.compare_repository_list();
+        if remote_list.iter().any(|remote| remote == "origin") {
             return Some("origin".into());
         }
-        if group_list.contains(&None) {
-            return None;
-        }
-        group_list.into_iter().flatten().next()
+        remote_list.into_iter().next()
     }
 }
 
@@ -253,17 +253,37 @@ mod tests {
     }
 
     #[test]
-    fn target_repository_defaults_to_origin_then_this_checkout_then_a_remote() {
-        let data = worktree(&[("main", None), ("origin/main", Some("origin")), ("origin/develop", Some("origin"))]);
-        assert_eq!(data.compare_repository_list(), vec![None, Some("origin".into())]);
+    fn target_repository_defaults_to_origin_then_a_remote() {
+        let data = worktree(&[
+            ("main", None),
+            ("upstream/develop", Some("upstream")),
+            ("origin/main", Some("origin")),
+            ("origin/develop", Some("origin")),
+            ("upstream/main", Some("upstream")),
+        ]);
+        assert_eq!(data.compare_repository_list(), vec!["upstream".to_owned(), "origin".to_owned()]);
         assert_eq!(data.default_compare_repository(), Some("origin".into()));
         assert!(data.has_compare_repository(&Some("origin".into())));
-        assert!(!data.has_compare_repository(&Some("upstream".into())));
+        assert!(data.has_compare_repository(&Some("upstream".into())));
+        assert!(!data.has_compare_repository(&Some("fork".into())));
+        assert!(!data.has_compare_repository(&None));
 
         let data = worktree(&[("main", None), ("upstream/main", Some("upstream"))]);
-        assert_eq!(data.default_compare_repository(), None);
+        assert_eq!(data.compare_repository_list(), vec!["upstream".to_owned()]);
+        assert_eq!(data.default_compare_repository(), Some("upstream".into()));
 
         let data = worktree(&[("upstream/main", Some("upstream")), ("fork/main", Some("fork"))]);
+        assert_eq!(data.compare_repository_list(), vec!["upstream".to_owned(), "fork".to_owned()]);
         assert_eq!(data.default_compare_repository(), Some("upstream".into()));
+
+        let data = worktree(&[("main", None), ("feature", None)]);
+        assert!(data.compare_repository_list().is_empty());
+        assert_eq!(data.default_compare_repository(), None);
+        assert!(!data.has_compare_repository(&None));
+        assert!(!data.has_compare_repository(&Some("origin".into())));
+
+        let data = worktree(&[]);
+        assert!(data.compare_repository_list().is_empty());
+        assert_eq!(data.default_compare_repository(), None);
     }
 }

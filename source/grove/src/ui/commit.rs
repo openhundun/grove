@@ -225,20 +225,9 @@ impl Grove {
             .into_any_element()
     }
 
-    /// This checkout's repository name, the source side of the comparison.
-    fn repository_name(&self) -> String {
-        self.view()
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.repository_list.get(self.state().repo))
-            .map(|repository| repository.name.clone())
-            .or_else(|| self.view().root.file_name().map(|name| name.to_string_lossy().into_owned()))
-            .unwrap_or_default()
-    }
-
     /// The read-only source box: the checked-out branch of this panel's worktree.
     fn source_branch_label(&self) -> String {
-        let Some(data) = &self.view().worktree_data else { return "no checkout".into() };
+        let Some(data) = &self.view().worktree_data else { return String::new() };
         data.branch
             .clone()
             .unwrap_or_else(|| data.head.as_deref().map(|head| format!("detached {}", &head[..head.len().min(8)])).unwrap_or_else(|| "unborn".into()))
@@ -251,8 +240,8 @@ impl Grove {
         data.base_ref_list.iter().find(|base| &base.reference == reference)
     }
 
-    /// The repository group the target boxes show: the active comparison's group, else the group
-    /// the user picked, else this repository. `None` is this repository.
+    /// The git remote whose branches the target boxes show: the active comparison's remote, else
+    /// the remote the user picked, else `None` when no remote is selected.
     fn target_remote(&self) -> Option<String> {
         match self.selected_base() {
             Some(base) => base.remote.clone(),
@@ -260,41 +249,36 @@ impl Grove {
         }
     }
 
-    /// The repository label for one group of targets.
-    fn group_label(&self, remote: &Option<String>) -> String {
-        remote.clone().unwrap_or_else(|| self.repository_name())
-    }
-
     /// The target branch label; `None` means no target branch, which is the local view.
     fn target_branch_label(&self) -> Option<String> {
         self.selected_base().map(branch_name)
     }
 
-    /// The target repository rows: this repository first, then each remote publishing branches.
+    /// The target repository rows: each remote publishing branches.
     fn target_repo_rows(&self, cx: &mut Context<Self>) -> Vec<(SharedString, MenuRun)> {
         let Some(data) = &self.view().worktree_data else { return Vec::new() };
         let mut row_list = Vec::new();
         for remote in data.compare_repository_list() {
             let owner = cx.weak_entity();
-            let label: SharedString = self.group_label(&remote).into();
-            let group = remote.clone();
+            let label: SharedString = remote.clone().into();
+            let target = remote.clone();
             row_list.push((
                 label,
                 Rc::new(move |_: &mut Window, cx: &mut App| {
-                    let _ = owner.update(cx, |this, cx| this.select_target_repo(group.clone(), cx));
+                    let _ = owner.update(cx, |this, cx| this.select_target_repo(target.clone(), cx));
                 }) as MenuRun,
             ));
         }
         row_list
     }
 
-    /// The target branch rows for the shown repository group. Picking the active branch again
-    /// drops it, which returns to the local view.
+    /// The target branch rows for the selected remote. Picking the active branch again drops it,
+    /// which returns to the local view.
     fn target_branch_rows(&self, cx: &mut Context<Self>) -> Vec<(SharedString, MenuRun)> {
         let Some(data) = &self.view().worktree_data else { return Vec::new() };
-        let group = self.target_remote();
+        let Some(remote) = self.target_remote() else { return Vec::new() };
         let mut row_list = Vec::new();
-        for base in data.base_ref_list.iter().filter(|base| base.remote == group) {
+        for base in data.base_ref_list.iter().filter(|base| base.remote.as_deref() == Some(remote.as_str())) {
             let owner = cx.weak_entity();
             let label: SharedString = branch_name(base).into();
             let reference = base.reference.clone();
@@ -329,7 +313,7 @@ impl Grove {
         let style = self.settings.secondary_ui_style().font_family(self.settings.editor.font_family.clone());
         let box_width = self.compare_box_width(window);
         let source_branch = self.source_branch_label();
-        let repo_label = self.group_label(&self.target_remote());
+        let repo_label = self.target_remote().unwrap_or_default();
         let branch_label = self.target_branch_label();
         let branch_aria = match &branch_label {
             Some(label) => format!("Target branch: {label}"),
@@ -421,10 +405,15 @@ impl Grove {
         }
     }
 
-    /// Picks a comparison target by ref name; a bare branch check keeps stale names out.
+    /// Picks a comparison target by ref name; only remote branches are selectable, and a bare
+    /// branch check keeps stale names out.
     fn select_base(&mut self, reference: String, cx: &mut Context<Self>) {
         let view = &mut self.workspace_list[self.active];
-        if !view.worktree_data.as_ref().is_some_and(|data| data.base_ref_list.iter().any(|base| base.reference == reference)) {
+        if !view
+            .worktree_data
+            .as_ref()
+            .is_some_and(|data| data.base_ref_list.iter().any(|base| base.reference == reference && base.remote.is_some()))
+        {
             return;
         }
         view.state.base_ref = Some(reference);
@@ -440,14 +429,14 @@ impl Grove {
         self.select_history(HistorySelection::Unstaged, cx);
     }
 
-    /// Picks the repository group whose branches the target menu lists. The comparison itself
-    /// starts only when a target branch is chosen, so this returns to the local view.
-    pub(super) fn select_target_repo(&mut self, remote: Option<String>, cx: &mut Context<Self>) {
-        if self.target_remote() == remote {
+    /// Picks the remote whose branches the target menu lists. The comparison itself starts only
+    /// when a target branch is chosen, so a changed remote returns to the local view.
+    pub(super) fn select_target_repo(&mut self, remote: String, cx: &mut Context<Self>) {
+        if self.target_remote().as_deref() == Some(remote.as_str()) {
             return;
         }
         let view = &mut self.workspace_list[self.active];
-        view.state.target_remote = remote;
+        view.state.target_remote = Some(remote);
         view.state.target_remote_chosen = true;
         view.state.base_ref = None;
         view.compare_range = None;
