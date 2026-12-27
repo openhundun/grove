@@ -12,7 +12,6 @@ mod terminal_session;
 mod ui;
 mod workspace_state;
 
-#[cfg(target_os = "macos")]
 use crate::metrics::CHROME;
 use gpui_kit::component::Theme;
 use gpui_kit::component::ThemeMode;
@@ -28,9 +27,6 @@ use ui::TerminalMode;
 use ui::ToggleDock;
 
 actions!(grove, [Quit]);
-
-#[cfg(target_os = "macos")]
-const MACOS_TRAFFIC_LIGHT_BUTTON_HEIGHT: f32 = 16.;
 
 fn main() {
     let root_list = match workspace_root_list() {
@@ -66,8 +62,9 @@ fn main() {
             // Ghostty's new-tab key opens another terminal session here; ctrl-t stays for parity.
             KeyBinding::new(grove_platform::NEW_TERMINAL_KEY, NewTerminal, Some("Grove")),
         ];
-        #[cfg(target_os = "macos")]
-        key_binding_list.push(KeyBinding::new("ctrl-t", NewTerminal, Some("Grove")));
+        if let Some(key) = grove_platform::NEW_TERMINAL_ALIAS_KEY {
+            key_binding_list.push(KeyBinding::new(key, NewTerminal, Some("Grove")));
+        }
         key_binding_list.push(KeyBinding::new(grove_platform::FIND_IN_FILE_KEY, FindInFile, Some("Grove")));
         cx.bind_keys(key_binding_list);
         cx.on_window_closed(|cx, _| {
@@ -81,9 +78,8 @@ fn main() {
         options.window_min_size = Some(size(px(960.), px(620.)));
         if let Some(titlebar) = options.titlebar.as_mut() {
             titlebar.title = Some("Grove".into());
-            #[cfg(target_os = "macos")]
-            {
-                titlebar.traffic_light_position = Some(point(px(9.0), px((CHROME - MACOS_TRAFFIC_LIGHT_BUTTON_HEIGHT) / 2.0)));
+            if let Some((x, y)) = grove_platform::titlebar_traffic_light_position(CHROME) {
+                titlebar.traffic_light_position = Some(point(px(x), px(y)));
             }
         }
         gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Grove::new(root_list, window, cx))).detach_and_log_err(cx);

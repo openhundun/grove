@@ -18,7 +18,7 @@ fn cwd_label(root: &Path, cwd: &Path) -> String {
         Ok(rest) if rest.as_os_str().is_empty() => ".".to_owned(),
         Ok(rest) => {
             let text = rest.to_string_lossy();
-            if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
+            grove_platform::normalize_path_display(&text).into_owned()
         }
         Err(_) => cwd.display().to_string(),
     }

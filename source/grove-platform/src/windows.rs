@@ -1,4 +1,5 @@
 use crate::ShellLaunch;
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::process::CommandExt;
@@ -24,6 +25,7 @@ pub const MODE_LABEL_LIST: [&str; 4] = [
 ];
 pub const TOGGLE_DOCK_KEY: &str = "ctrl-j";
 pub const NEW_TERMINAL_KEY: &str = "ctrl-t";
+pub const NEW_TERMINAL_ALIAS_KEY: Option<&str> = None;
 pub const FIND_IN_FILE_KEY: &str = "ctrl-f";
 pub const REVEAL_LABEL: &str = "Reveal in File Explorer";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -278,6 +280,37 @@ pub fn set_app_icon(png: &[u8]) {
     let _ = png;
 }
 
+pub fn titlebar_traffic_light_position(_chrome_height: f32) -> Option<(f32, f32)> {
+    None
+}
+
+pub fn config_path(home: &Path) -> PathBuf {
+    let appdata = std::env::var_os("APPDATA").filter(|value| !value.is_empty()).map(PathBuf::from);
+    config_path_for_appdata(appdata.as_deref(), home)
+}
+
+pub fn normalize_path_display(text: &str) -> Cow<'_, str> {
+    if text.contains('\\') { Cow::Owned(text.replace('\\', "/")) } else { Cow::Borrowed(text) }
+}
+
+fn config_path_for_appdata(appdata: Option<&Path>, home: &Path) -> PathBuf {
+    appdata
+        .filter(|base| base.is_absolute())
+        .map(|base| base.join("Grove").join("config.json"))
+        .unwrap_or_else(|| home.join(".config/grove/config.json"))
+}
+
+pub fn normalized_program_title(title: &str) -> Option<&str> {
+    if title.to_ascii_lowercase().ends_with(".exe") {
+        if let Some((_, name)) = title.rsplit_once('\\') {
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
 pub fn process_name(pid: u32) -> io::Result<String> {
     let pid = valid_pid(pid)?;
     let system = refresh_process(pid, ProcessRefreshKind::new().with_exe(UpdateKind::Always))?;
@@ -304,6 +337,33 @@ pub fn process_cwd(pid: u32) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_path_for_appdata_requires_an_absolute_base() {
+        let home = Path::new(r"C:\Users\Example");
+        let appdata = Path::new(r"C:\Users\Example\AppData\Roaming");
+        assert_eq!(config_path_for_appdata(Some(appdata), home), appdata.join("Grove").join("config.json"));
+        assert_eq!(config_path_for_appdata(Some(Path::new("relative")), home), home.join(".config/grove/config.json"));
+        assert_eq!(config_path_for_appdata(None, home), home.join(".config/grove/config.json"));
+    }
+
+    #[test]
+    fn normalize_path_display_converts_windows_separators() {
+        assert_eq!(normalize_path_display(r"C:\repo\dir\file.txt").as_ref(), "C:/repo/dir/file.txt");
+        assert_eq!(normalize_path_display(r"relative\dir\file.txt").as_ref(), "relative/dir/file.txt");
+        assert_eq!(normalize_path_display("dir/file.txt").as_ref(), "dir/file.txt");
+        assert!(matches!(normalize_path_display("dir/file.txt"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn normalized_program_title_extracts_executable_basename() {
+        assert_eq!(normalized_program_title(r"C:\Program Files\Grove\grove.exe"), Some("grove.exe"));
+        assert_eq!(normalized_program_title(r"C:\Program Files\Grove\GROVE.EXE"), Some("GROVE.EXE"));
+        assert_eq!(normalized_program_title(".exe"), None);
+        assert_eq!(normalized_program_title("grove.exe"), None);
+        assert_eq!(normalized_program_title(r"C:\Program Files\Grove\grove"), None);
+        assert_eq!(normalized_program_title(""), None);
+    }
 
     #[test]
     fn native_path_strips_verbatim_prefixes_and_normalizes_separators() {

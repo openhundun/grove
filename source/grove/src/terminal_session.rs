@@ -148,22 +148,11 @@ impl Session {
     }
 }
 
-#[cfg(target_os = "windows")]
 fn normalize_program_title(title: SharedString) -> SharedString {
-    let text: &str = title.as_ref();
-    if text.to_ascii_lowercase().ends_with(".exe") {
-        if let Some((_, name)) = text.rsplit_once('\\') {
-            if !name.is_empty() {
-                return name.to_owned().into();
-            }
-        }
-    }
-    title
-}
-
-#[cfg(not(target_os = "windows"))]
-fn normalize_program_title(title: SharedString) -> SharedString {
-    title
+    let Some(normalized) = grove_platform::normalized_program_title(title.as_ref()).map(str::to_owned) else {
+        return title;
+    };
+    normalized.into()
 }
 
 #[cfg(test)]

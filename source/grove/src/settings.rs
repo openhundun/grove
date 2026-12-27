@@ -277,7 +277,7 @@ impl Settings {
 
     pub fn load(_cx: &App) -> (Self, Option<String>) {
         let loaded = home_directory().and_then(|home| {
-            let path = current_config_path(&home)?;
+            let path = grove_platform::config_path(&home);
             let previous = config_path_for_home(&home);
             let legacy = legacy_path_for_home(&home);
             match (previous != path).then_some(previous) {
@@ -539,27 +539,7 @@ fn bounded_number(group: &Map<String, Value>, component: &str, field: &str, defa
 
 pub fn config_path() -> Result<PathBuf, String> {
     let home = home_directory()?;
-    current_config_path(&home)
-}
-
-fn current_config_path(home: &Path) -> Result<PathBuf, String> {
-    #[cfg(target_os = "windows")]
-    {
-        let appdata = std::env::var_os("APPDATA").filter(|value| !value.is_empty()).map(PathBuf::from);
-        return Ok(config_path_for_appdata(appdata.as_deref(), home));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Ok(config_path_for_home(home))
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn config_path_for_appdata(appdata: Option<&Path>, home: &Path) -> PathBuf {
-    appdata
-        .filter(|base| base.is_absolute())
-        .map(|base| base.join("Grove").join("config.json"))
-        .unwrap_or_else(|| config_path_for_home(home))
+    Ok(grove_platform::config_path(&home))
 }
 
 fn config_path_for_home(home: &Path) -> PathBuf {
@@ -937,14 +917,17 @@ mod tests {
         assert!(!path_list.config.exists());
         assert_eq!(fs::read(&path_list.legacy).expect("read preserved invalid legacy file"), legacy);
     }
-    #[cfg(unix)]
     #[test]
     fn legacy_preferences_remain_loaded_when_canonical_directory_cannot_be_created() {
         let path_list = TestPaths::new();
         let legacy = br#"{"editor":{"fontFamily":"Loaded family","fontSize":21},"tree":{"indentWidth":24}}"#;
         write_fixture(&path_list.legacy, legacy);
-        std::os::unix::fs::symlink("missing-config-directory", path_list.home.join(".config")).expect("create dangling configuration-directory symlink");
-        let (settings, error) = Settings::load_from_paths(&path_list.config, &path_list.legacy).expect("keep preferences when migration save fails");
+        let blocker = path_list.home.join(".config");
+        fs::write(&blocker, b"blocker").expect("create configuration directory blocker file");
+        let legacy_settings = Settings::read_from_path(&path_list.legacy, Settings::from_legacy_json)
+            .expect("read legacy settings fixture")
+            .expect("legacy settings fixture exists");
+        let (settings, error) = Settings::migrate_loaded(legacy_settings, &path_list.legacy, &path_list.config);
         assert_eq!(settings.editor.font_family.as_ref(), "Loaded family");
         assert_eq!(settings.editor.font_size, 21.0);
         assert_eq!(settings.repository_panel.indent_size, 24.0);
@@ -955,10 +938,7 @@ mod tests {
         assert!(error.contains("remain in use"));
         assert!(!path_list.config.exists());
         assert_eq!(fs::read(&path_list.legacy).expect("read preserved legacy file"), legacy);
-        assert_eq!(
-            fs::read_link(path_list.home.join(".config")).expect("read preserved configuration symlink"),
-            PathBuf::from("missing-config-directory")
-        );
+        assert_eq!(fs::read(&blocker).expect("read preserved blocker file"), b"blocker");
     }
     #[test]
     fn previous_canonical_configuration_migrates_without_changing_source() {
@@ -998,15 +978,6 @@ mod tests {
         assert!(!target.exists());
         assert_eq!(fs::read(&previous).expect("preserved invalid previous settings"), invalid);
         assert_eq!(fs::read(&path_list.legacy).expect("untouched legacy settings"), legacy);
-    }
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn windows_appdata_path_requires_an_absolute_base() {
-        let home = Path::new(r"C:\Users\Example");
-        let appdata = Path::new(r"C:\Users\Example\AppData\Roaming");
-        assert_eq!(config_path_for_appdata(Some(appdata), home), appdata.join("Grove").join("config.json"));
-        assert_eq!(config_path_for_appdata(Some(Path::new("relative")), home), config_path_for_home(home));
-        assert_eq!(config_path_for_appdata(None, home), config_path_for_home(home));
     }
     #[test]
     fn missing_configuration_uses_defaults_without_creating_files() {

@@ -33,7 +33,7 @@ enum FileTreeNodeKind {
 
 fn relative_text(path: &Path) -> String {
     let text = path.to_string_lossy();
-    if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
+    grove_platform::normalize_path_display(&text).into_owned()
 }
 
 impl FileTreeNode {

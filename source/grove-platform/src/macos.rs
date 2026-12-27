@@ -1,4 +1,5 @@
 use crate::ShellLaunch;
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -14,6 +15,7 @@ pub const MODE_KEY_LIST: [&str; 4] = ["cmd-1", "cmd-2", "cmd-3", "cmd-4"];
 pub const MODE_LABEL_LIST: [&str; 4] = ["Changes and diff · ⌘1", "Files and preview · ⌘2", "Terminal sessions · ⌘3", "Repositories and commits · ⌘4"];
 pub const TOGGLE_DOCK_KEY: &str = "cmd-j";
 pub const NEW_TERMINAL_KEY: &str = "cmd-t";
+pub const NEW_TERMINAL_ALIAS_KEY: Option<&str> = Some("ctrl-t");
 pub const FIND_IN_FILE_KEY: &str = "cmd-f";
 pub const REVEAL_LABEL: &str = "Reveal in Finder";
 
@@ -27,6 +29,22 @@ pub fn native_path(path: &Path) -> PathBuf {
 
 pub fn reveal_path(path: &Path) {
     let _ = Command::new("open").arg("-R").arg(path).spawn();
+}
+
+pub fn titlebar_traffic_light_position(chrome_height: f32) -> Option<(f32, f32)> {
+    Some((9.0, (chrome_height - 16.0) / 2.0))
+}
+
+pub fn config_path(home: &Path) -> PathBuf {
+    home.join(".config/grove/config.json")
+}
+
+pub fn normalize_path_display(text: &str) -> Cow<'_, str> {
+    Cow::Borrowed(text)
+}
+
+pub fn normalized_program_title(_title: &str) -> Option<&str> {
+    None
 }
 
 #[derive(Default)]
