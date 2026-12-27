@@ -17,11 +17,26 @@ jobs:
         run: rm -f .cargo/config.toml
       - run: bash script/grove.sh job__check
     timeout-minutes: 45
-  windows:
+  windows-arm64:
     defaults:
       run:
         shell: bash
     runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show
+      - name: Use crates.io registry
+        run: rm -f .cargo/config.toml
+      - run: bash script/grove.sh job__check
+    timeout-minutes: 60
+  windows-x64:
+    defaults:
+      run:
+        shell: bash
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
