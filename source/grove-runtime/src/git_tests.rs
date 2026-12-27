@@ -799,3 +799,23 @@ fn commit_summaries_carry_line_counts_from_shortstat() {
     assert_eq!((commit_list[1].additions, commit_list[1].deletions), (Some(1), Some(0)));
     assert_eq!((commit_list[2].additions, commit_list[2].deletions), (Some(2), Some(0)));
 }
+
+#[test]
+fn worktree_commit_summaries_refresh_when_head_moves() {
+    let fixture = GitFixture::new();
+    fixture.write("file.txt", "one\n");
+    let first = fixture.commit("root commit");
+    let first_read = worktree(&fixture.path, &fixture.path).unwrap();
+    let repeated = worktree(&fixture.path, &fixture.path).unwrap();
+    assert_eq!(first_read.commit_list.len(), 1);
+    assert_eq!(repeated.commit_list.len(), 1);
+    assert_eq!((first_read.commit_list[0].oid.as_str(), first_read.commit_list[0].subject.as_str()), (first.as_str(), "root commit"));
+    assert_eq!((repeated.commit_list[0].oid.as_str(), repeated.commit_list[0].subject.as_str()), (first.as_str(), "root commit"));
+    fixture.write("file.txt", "one\ntwo\n");
+    let second = fixture.commit("second commit");
+    let refreshed = worktree(&fixture.path, &fixture.path).unwrap();
+    assert_eq!(refreshed.commit_list.len(), 2);
+    assert_eq!(refreshed.commit_list[0].oid, second);
+    assert_eq!(refreshed.commit_list[0].subject, "second commit");
+    assert_eq!(refreshed.commit_list[1].oid, first);
+}

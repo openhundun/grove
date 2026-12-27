@@ -21,8 +21,11 @@ use std::path::PathBuf;
 use std::process::Output;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
 
 const MAX_DIFF_BYTES: u64 = 6 * fs::MAX_TEXT_BYTES;
+const WORKTREE_COMMIT_CACHE_LIMIT: usize = 64;
 
 fn output(path: &Path, argument_list: &[&OsStr]) -> Result<Output, String> {
     read_only_git_command(path).args(argument_list).output().map_err(|error| format!("git: {error}"))
@@ -182,8 +185,8 @@ pub fn worktree(root: &Path, path: &Path) -> Result<WorktreeData, String> {
     let path = fs::within(root, path)?;
     let raw = run(&path, &["status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"])?;
     let mut data = parse_status(&raw, path.clone())?;
-    if data.head.is_some() {
-        data.commit_list = commits(&path, "HEAD")?;
+    if let Some(head) = data.head.clone() {
+        data.commit_list = cached_worktree_commits(&path, &head)?;
         data.base_ref_list = comparison_base_list(&path, data.branch.as_deref())?;
     }
     let files = run(&path, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?;
@@ -428,6 +431,31 @@ fn commits(path: &Path, range: &str) -> Result<Vec<CommitSummary>, String> {
             additions: None,
             deletions: None,
         });
+    }
+    Ok(commit_list)
+}
+
+type WorktreeCommitCache = BTreeMap<(PathBuf, String), Vec<CommitSummary>>;
+
+/// Cached HEAD commit summaries for the Worktree view, keyed by canonical worktree path and full head oid.
+fn worktree_commit_cache() -> &'static Mutex<WorktreeCommitCache> {
+    static CACHE: OnceLock<Mutex<WorktreeCommitCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn cached_worktree_commits(path: &Path, head: &str) -> Result<Vec<CommitSummary>, String> {
+    let key = (path.to_path_buf(), head.to_owned());
+    if let Ok(cache) = worktree_commit_cache().lock()
+        && let Some(commit_list) = cache.get(&key)
+    {
+        return Ok(commit_list.clone());
+    }
+    let commit_list = commits(path, head)?;
+    if let Ok(mut cache) = worktree_commit_cache().lock() {
+        if cache.len() >= WORKTREE_COMMIT_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, commit_list.clone());
     }
     Ok(commit_list)
 }
