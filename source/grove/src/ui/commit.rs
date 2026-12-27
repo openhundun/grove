@@ -594,7 +594,17 @@ impl Grove {
         let scope = self.view().file_history_path.clone().unwrap_or_default();
         let head = self
             .chrome("HISTORY")
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(scope.display().to_string()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .pl(px(SPACE_2))
+                    .text_color(rgb(MUTED))
+                    .child(scope.display().to_string()),
+            )
             .child(
                 self.icon_button("file-history-close", IconName::X, "Close file history")
                     .on_click(cx.listener(|this, _, _, cx| this.close_file_history(cx))),
