@@ -875,7 +875,7 @@ fn avatar_box(name: &str, index: usize) -> AnyElement {
 }
 
 /// The shaped width of `text` in one table face, used to size the headerless table's columns.
-fn text_width(window: &Window, text: &str, font_family: &SharedString, font_size: f32, font_weight: u16) -> f32 {
+pub(super) fn text_width(window: &Window, text: &str, font_family: &SharedString, font_size: f32, font_weight: u16) -> f32 {
     let font = Font { family: font_family.clone(), weight: FontWeight(font_weight as f32), ..Font::default() };
     let run = TextRun { len: text.len(), font, color: black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().layout_line(text, px(font_size), &[run], None).width)

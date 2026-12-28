@@ -38,16 +38,20 @@ fn state_badge(color: u32, text: impl Into<SharedString>) -> Div {
     div().flex_shrink_0().whitespace_nowrap().text_color(rgb(color)).child(text.into())
 }
 
-/// One bordered row tag such as the workspace root or primary worktree marker.
-fn row_tag(text: &'static str) -> Div {
+/// One compact letter icon such as the workspace root or primary worktree marker.
+fn letter_icon(letter: &'static str) -> Div {
     div()
         .flex_shrink_0()
         .whitespace_nowrap()
-        .px(px(SPACE_1))
+        .size(px(ICON_MD))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(rgb(BORDER))
         .text_color(rgb(META))
-        .child(text)
+        .child(letter)
 }
 
 /// The state words a row announces to assistive technology.
@@ -75,12 +79,13 @@ fn worktree_state_label(worktree: &WorktreeSnapshot) -> String {
 }
 
 impl Grove {
-    pub(super) fn repositories(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn repositories(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = self.active;
         let panel = &self.state().repository_panel;
         let tree = panel.tree;
         let typography = &self.settings.repositories;
         let row_height = typography.row_height().max(ROW);
+        let repository_column_width = if tree { 0. } else { self.repository_column_width(window) };
         let head = self.chrome("REPOSITORY").child(div().flex_1()).child(
             h_flex()
                 .tab_group()
@@ -142,12 +147,26 @@ impl Grove {
                     gpui::uniform_list(
                         "repository-rows",
                         row_count,
-                        cx.processor(move |this, range: Range<usize>, _window, cx| -> Vec<AnyElement> { range.map(|row_index| this.repository_row(row_list[row_index], row_height, cx)).collect() }),
+                        cx.processor(move |this, range: Range<usize>, _window, cx| -> Vec<AnyElement> {
+                            range.map(|row_index| this.repository_row(row_list[row_index], row_height, repository_column_width, cx)).collect()
+                        }),
                     )
                     .track_scroll(&self.view().repo_scroll)
                     .size_full(),
                 ),
         )
+    }
+
+    fn repository_column_width(&self, window: &Window) -> f32 {
+        let Some(snapshot) = self.view().snapshot.as_ref() else {
+            return 0.;
+        };
+        let typography = &self.settings.repositories;
+        snapshot
+            .repository_list
+            .iter()
+            .map(|repo| super::commit::text_width(window, &repo.name, &typography.font_family, typography.font_size, typography.font_weight))
+            .fold(0.0, f32::max)
     }
 
     /// Lightweight row model: keeps tree/flat, search and collapse decisions out of row rendering.
@@ -180,7 +199,7 @@ impl Grove {
         row_list
     }
 
-    fn repository_row(&self, row: RepositoryRow, row_height: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn repository_row(&self, row: RepositoryRow, row_height: f32, repository_column_width: f32, cx: &mut Context<Self>) -> AnyElement {
         let typography = &self.settings.repositories;
         let tree = self.state().repository_panel.tree;
         let workspace = self.active;
@@ -199,7 +218,12 @@ impl Grove {
                     .flex_shrink_0()
                     .child(
                         ListItem::new(("repo", repo_index))
-                            .accessibility_label(format!("{} · {} · {ahead_sum} unpushed commits", repo.path.display(), repo.common_dir.display()))
+                            .accessibility_label(format!(
+                                "{} · {} · {ahead_sum} unpushed commits{}",
+                                repo.path.display(),
+                                repo.common_dir.display(),
+                                if repo.workspace_root { " · workspace root" } else { "" }
+                            ))
                             .role(Role::TreeItem)
                             .aria_level(1)
                             .aria_expanded(!collapsed)
@@ -229,7 +253,7 @@ impl Grove {
                                     .child(div().flex_shrink_0().whitespace_nowrap().child(repo.name.clone()))
                                     .when(ahead_sum > 0, |this| this.child(state_badge(AHEAD_COLOR, format!("↑{ahead_sum}"))))
                                     .when(unknown_count > 0, |this| this.child(state_badge(META, "↑?")))
-                                    .when(repo.workspace_root, |this| this.child(row_tag("WORKSPACE"))),
+                                    .when(repo.workspace_root, |this| this.child(letter_icon("W"))),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| this.fold_repository(workspace, repo_index, None, cx)))
                             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -358,15 +382,19 @@ impl Grove {
                                                 .flex_shrink_0()
                                                 .whitespace_nowrap()
                                                 .gap(px(SPACE_1))
-                                                .when(!tree, |this| this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(MUTED)).child(repo.name.clone())))
+                                                .when(!tree, |this| {
+                                                    this.child(div().w(px(repository_column_width)).flex_shrink_0().whitespace_nowrap().text_color(rgb(MUTED)).child(repo.name.clone()))
+                                                })
                                                 .child(div().flex_shrink_0().whitespace_nowrap().child(label)),
                                         )
+                                        .when(!tree && repo.workspace_root, |this| this.child(letter_icon("W")))
+                                        .when(!tree && worktree.primary, |this| this.child(letter_icon("P")))
                                         .when(worktree.locked, |this| this.child(div().flex_shrink_0().whitespace_nowrap().text_color(rgb(META)).child("locked")))
                                         .when(worktree.dirty, |this| this.child(state_badge(DIRTY_COLOR, "●")))
                                         .when_some(ahead, |this, ahead| this.child(state_badge(AHEAD_COLOR, format!("↑{ahead}"))))
                                         .when_some(behind, |this, behind| this.child(state_badge(BEHIND_COLOR, format!("↓{behind}"))))
                                         .when(worktree_unpushed_unknown(worktree), |this| this.child(state_badge(META, "↑?")))
-                                        .when(worktree.primary, |this| this.child(row_tag("PRIMARY"))),
+                                        .when(tree && worktree.primary, |this| this.child(letter_icon("P"))),
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| this.select_worktree(repo_index, worktree_index, cx)))
                                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {

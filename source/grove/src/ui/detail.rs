@@ -3,6 +3,8 @@ use ely_core::layout::{ScrollModel, ScrollPlace, ScrollSource, Scrollbar, Scroll
 use ely_editor::FindOptions;
 use ely_editor::FindWidget;
 use ely_editor::find_all;
+use ely_git::DiffLine;
+use ely_git::FindSpan;
 use gpui::Axis;
 use gpui::Hsla;
 use gpui::ImageSource;
@@ -60,7 +62,7 @@ impl Grove {
                 }
                 file.editor.as_ref().map(|_| FindTarget::Preview)
             }
-            Mode::Changes => None,
+            Mode::Changes => file.diff.as_ref().is_some_and(|diff| !diff.is_empty()).then_some(FindTarget::Diff),
         }
     }
 
@@ -93,11 +95,27 @@ impl Grove {
         self.recompute_find(cx);
     }
 
+    fn selected_preview_text(&self, cx: &App) -> Option<String> {
+        let editor = self.preview_editor()?;
+        let editor = editor.read(cx);
+        let selection = editor.selections().last()?;
+        find_seed_for_selection(editor.text(), selection.range())
+    }
+
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.find_target() else {
             return;
         };
+        let selected = match target {
+            FindTarget::Preview => self.selected_preview_text(cx),
+            FindTarget::Diff | FindTarget::Terminal => None,
+        };
         self.show_find(target, window, cx);
+        if let Some(selected) = selected
+            && let Some(input) = self.find.input.clone()
+        {
+            input.update(cx, |input, cx| input.set_text(selected, cx));
+        }
     }
 
     /// Cmd-F in a terminal searches its scrollback, as Ghostty's find does.
@@ -196,6 +214,18 @@ impl Grove {
                         Err(message) => error = Some(message),
                     }
                 }
+                FindTarget::Diff => {
+                    let Some(file) = self.view().file_key.as_ref().and_then(|key| self.view().file_map.get(key)) else {
+                        return;
+                    };
+                    let Some(stretches) = file.diff.as_ref() else {
+                        return;
+                    };
+                    match diff_find_matches(stretches, &query) {
+                        Ok(found) => matches = found,
+                        Err(message) => error = Some(message),
+                    }
+                }
             }
         }
         self.find.matches = matches;
@@ -244,19 +274,23 @@ impl Grove {
                     .matches
                     .iter()
                     .enumerate()
-                    .map(|(index, hit)| {
-                        let FindMatch::Preview(range) = hit;
+                    .filter_map(|(index, hit)| {
+                        let FindMatch::Preview(range) = hit else {
+                            return None;
+                        };
                         let color = if index == current { rgba(0xff9f0a88) } else { rgba(0xffd60a55) };
-                        (range.clone(), color.into())
+                        Some((range.clone(), color.into()))
                     })
                     .collect();
                 let line = self
                     .find
                     .matches
                     .get(current)
-                    .map(|hit| {
-                        let FindMatch::Preview(range) = hit;
-                        text[..range.start].bytes().filter(|byte| *byte == b'\n').count()
+                    .and_then(|hit| {
+                        let FindMatch::Preview(range) = hit else {
+                            return None;
+                        };
+                        Some(text[..range.start].bytes().filter(|byte| *byte == b'\n').count())
                     })
                     .unwrap_or(0);
                 let has_match = !self.find.matches.is_empty();
@@ -267,8 +301,46 @@ impl Grove {
                     }
                 });
             }
+            FindTarget::Diff => self.apply_diff_find(),
             // The grid holds its own matches and scrolls to them when it finds or steps.
             FindTarget::Terminal => {}
+        }
+    }
+
+    fn diff_find_spans(&self, split: bool) -> Vec<FindSpan> {
+        diff_find_spans_for_matches(&self.find.matches, self.find.current, split)
+    }
+
+    fn apply_diff_find(&mut self) {
+        let Some(FindMatch::Diff { stretch, hits }) = self.find.matches.get(self.find.current).cloned() else {
+            return;
+        };
+        let (split, full) = {
+            let state = self.state();
+            (state.split, state.diff_full)
+        };
+        let hit = if split {
+            hits.first()
+        } else {
+            hits.iter().find(|hit| hit.side == DiffSide::New).or_else(|| hits.first())
+        };
+        let Some(hit) = hit.cloned() else {
+            return;
+        };
+        let Some(key) = self.view().file_key.clone() else {
+            return;
+        };
+        let Some(file) = self.workspace_list[self.active].file_map.get_mut(&key) else {
+            return;
+        };
+        let Some(stretches) = file.diff.clone() else {
+            return;
+        };
+        if !full && matches!(stretches.get(stretch), Some(Stretch::Folded(_))) {
+            file.diff_open.insert(stretch);
+        }
+        if let Some(row) = diff_match_row(&stretches, &file.diff_open, &hit, split, full) {
+            file.diff_scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
     }
 
@@ -683,6 +755,11 @@ impl Grove {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_diff_blame(workspace, !blame_on, cx))),
             )
             .child(self.refresh_button("refresh-diff", "Refresh diff", RefreshTarget::File, cx));
+        let find_spans = if self.find.visible && self.find.target == Some(FindTarget::Diff) {
+            self.diff_find_spans(split)
+        } else {
+            Vec::new()
+        };
         let body = file
             .diff
             .as_ref()
@@ -725,7 +802,8 @@ impl Grove {
                     .font_size(self.settings.editor.font_size)
                     .font_weight(FontWeight(f32::from(self.settings.editor.font_weight)))
                     .line_height(self.settings.editor.leading())
-                    .layout(if split { DiffLayout::Split } else { DiffLayout::Unified });
+                    .layout(if split { DiffLayout::Split } else { DiffLayout::Unified })
+                    .find_spans(find_spans);
                 let viewer = if let Some(highlighter) = file.diff_highlighter.clone() {
                     viewer.highlighter(highlighter)
                 } else {
@@ -753,6 +831,7 @@ impl Grove {
                     self.notice(content_notice(&file.data.content))
                 }
             });
+        let show_find = self.find.visible && self.find.target == Some(FindTarget::Diff);
         v_flex()
             .size_full()
             .min_w_0()
@@ -768,7 +847,16 @@ impl Grove {
                     .text_color(rgb(MUTED))
                     .child(notice.clone())
             }))
-            .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(body)
+                    .when(show_find, |body| body.child(self.find_overlay(cx))),
+            )
             .into_any_element()
     }
 }
@@ -793,6 +881,111 @@ fn diff_change_rows(stretches: Rc<Vec<Stretch>>, open: Vec<usize>, folded_code: 
         .folded_code(folded_code)
         .hunk_headers(!full)
         .change_rows()
+}
+
+fn diff_find_matches(stretches: &[Stretch], query: &str) -> Result<Vec<FindMatch>, String> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut matches = Vec::new();
+    for (stretch_index, stretch) in stretches.iter().enumerate() {
+        let lines = match stretch {
+            Stretch::Hunk { lines, .. } | Stretch::Folded(lines) => lines,
+        };
+        for line in lines {
+            for range in find_all(&line.text, query, FindOptions::default())? {
+                let mut hits = Vec::new();
+                if let Some(line_number) = line.old {
+                    hits.push(DiffFindHit { side: DiffSide::Old, line: line_number, range: range.clone() });
+                }
+                if let Some(line_number) = line.new {
+                    hits.push(DiffFindHit { side: DiffSide::New, line: line_number, range: range.clone() });
+                }
+                if !hits.is_empty() {
+                    matches.push(FindMatch::Diff { stretch: stretch_index, hits });
+                }
+            }
+        }
+    }
+    Ok(matches)
+}
+
+fn diff_find_spans_for_matches(matches: &[FindMatch], current: usize, split: bool) -> Vec<FindSpan> {
+    let mut spans = Vec::new();
+    for (index, item) in matches.iter().enumerate() {
+        let FindMatch::Diff { hits, .. } = item else {
+            continue;
+        };
+        let is_current = index == current;
+        if split {
+            spans.extend(hits.iter().map(|hit| FindSpan { side: hit.side, line: hit.line, range: hit.range.clone(), current: is_current }));
+        } else if let Some(hit) = hits.iter().find(|hit| hit.side == DiffSide::New).or_else(|| hits.first()) {
+            spans.push(FindSpan { side: hit.side, line: hit.line, range: hit.range.clone(), current: is_current });
+        }
+    }
+    spans
+}
+
+fn diff_line_matches(line: &DiffLine, hit: &DiffFindHit) -> bool {
+    match hit.side {
+        DiffSide::Old => line.old == Some(hit.line),
+        DiffSide::New => line.new == Some(hit.line),
+    }
+}
+
+fn diff_lines_row(lines: &[DiffLine], mut row: usize, hit: &DiffFindHit, split: bool) -> Result<usize, usize> {
+    if split {
+        for (left, right) in ely_git::pairs(lines) {
+            if left.is_some_and(|line| diff_line_matches(line, hit)) || right.is_some_and(|line| diff_line_matches(line, hit)) {
+                return Ok(row);
+            }
+            row += 1;
+            if left.is_some_and(|line| line.no_newline) || right.is_some_and(|line| line.no_newline) {
+                row += 1;
+            }
+        }
+    } else {
+        for line in lines {
+            if diff_line_matches(line, hit) {
+                return Ok(row);
+            }
+            row += 1;
+            if line.no_newline {
+                row += 1;
+            }
+        }
+    }
+    Err(row)
+}
+
+fn diff_match_row(stretches: &[Stretch], open: &std::collections::HashSet<usize>, hit: &DiffFindHit, split: bool, full: bool) -> Option<usize> {
+    let mut row = 0usize;
+    for (stretch_index, stretch) in stretches.iter().enumerate() {
+        match stretch {
+            Stretch::Hunk { lines, .. } => {
+                if !full {
+                    row += 1;
+                }
+                match diff_lines_row(lines, row, hit, split) {
+                    Ok(row) => return Some(row),
+                    Err(next) => row = next,
+                }
+            }
+            Stretch::Folded(lines) => {
+                let expanded = open.contains(&stretch_index) || full;
+                if !full {
+                    row += 1;
+                }
+                if expanded {
+                    match diff_lines_row(lines, row, hit, split) {
+                        Ok(row) => return Some(row),
+                        Err(next) => row = next,
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 struct EditorScroll {
@@ -925,6 +1118,14 @@ fn format_image_bytes(bytes: u64) -> String {
     if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {}", UNITS[unit]) }
 }
 
+fn find_seed_for_selection(text: &str, range: Range<usize>) -> Option<String> {
+    if range.is_empty() {
+        return None;
+    }
+    let selected = text.get(range)?;
+    (!selected.is_empty() && selected.len() <= 256 && !selected.contains('\n') && !selected.contains('\r')).then(|| selected.to_owned())
+}
+
 fn image_metadata_label(image: &ImageData) -> String {
     let mut parts = vec![image.format.label().to_owned()];
     if let (Some(width), Some(height)) = (image.width, image.height)
@@ -939,14 +1140,25 @@ fn image_metadata_label(image: &ImageData) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::DiffFindHit;
+    use super::FindMatch;
     use super::IMAGE_ZOOM_MAX;
     use super::IMAGE_ZOOM_MIN;
     use super::clamp_image_zoom;
+    use super::diff_find_matches;
+    use super::diff_find_spans_for_matches;
+    use super::diff_match_row;
+    use super::find_seed_for_selection;
     use super::format_image_bytes;
     use super::image_metadata_label;
     use super::image_zoom_label;
+    use ely_git::DiffLine;
+    use ely_git::DiffSide;
+    use ely_git::LineKind;
+    use ely_git::Stretch;
     use grove_core::data::ImageData;
     use grove_core::data::ImageFormat;
+    use std::collections::HashSet;
 
     #[test]
     fn clamps_image_zoom_to_supported_range() {
@@ -956,6 +1168,59 @@ mod tests {
         assert_eq!(clamp_image_zoom(f32::NAN), 1.0);
         assert_eq!(clamp_image_zoom(f32::INFINITY), IMAGE_ZOOM_MAX);
         assert_eq!(clamp_image_zoom(f32::NEG_INFINITY), IMAGE_ZOOM_MIN);
+    }
+
+    #[test]
+    fn seeds_find_from_single_line_selection() {
+        let text = "alpha beta\ngamma";
+        assert_eq!(find_seed_for_selection(text, 6..10).as_deref(), Some("beta"));
+        assert_eq!(find_seed_for_selection(text, 3..3), None);
+        assert_eq!(find_seed_for_selection(text, 0..11), None);
+        assert_eq!(find_seed_for_selection(text, 100..101), None);
+    }
+
+    #[test]
+    fn diff_find_matches_lines_and_maps_spans_per_layout() {
+        let stretches = ely_git::diff("one\nlegacy\nthree\n", "one\nmodern\nthree\n", 3);
+        let matches = diff_find_matches(&stretches, "one").unwrap();
+        assert_eq!(matches.len(), 1);
+        let FindMatch::Diff { hits, .. } = &matches[0] else {
+            panic!("expected diff hit");
+        };
+        assert_eq!(hits.len(), 2);
+        assert_eq!(diff_find_spans_for_matches(&matches, 0, false).len(), 1);
+        assert_eq!(diff_find_spans_for_matches(&matches, 0, true).len(), 2);
+        let removed = diff_find_matches(&stretches, "legacy").unwrap();
+        let FindMatch::Diff { hits, .. } = &removed[0] else {
+            panic!("expected removed hit");
+        };
+        assert_eq!(hits.iter().map(|hit| hit.side).collect::<Vec<_>>(), vec![DiffSide::Old]);
+        let added = diff_find_matches(&stretches, "modern").unwrap();
+        let FindMatch::Diff { hits, .. } = &added[0] else {
+            panic!("expected added hit");
+        };
+        assert_eq!(hits[0].side, DiffSide::New);
+    }
+
+    #[test]
+    fn diff_match_rows_follow_headers_and_open_folded_stretches() {
+        let stretches = ely_git::diff("one\ntwo\nthree\n", "one\nTWO\nthree\n", 3);
+        let hit = DiffFindHit { side: DiffSide::New, line: 1, range: 0..3 };
+        let open = HashSet::new();
+        assert_eq!(diff_match_row(&stretches, &open, &hit, false, false), Some(1));
+        assert_eq!(diff_match_row(&stretches, &open, &hit, false, true), Some(0));
+        let folded = vec![Stretch::Folded(vec![DiffLine {
+            kind: LineKind::Same,
+            old: Some(1),
+            new: Some(1),
+            text: "hidden".into(),
+            no_newline: false,
+            words: Vec::new(),
+        }])];
+        let folded_hit = DiffFindHit { side: DiffSide::New, line: 1, range: 0..6 };
+        assert_eq!(diff_match_row(&folded, &HashSet::new(), &folded_hit, false, false), None);
+        assert_eq!(diff_match_row(&folded, &HashSet::from([0]), &folded_hit, false, false), Some(1));
+        assert_eq!(diff_match_row(&folded, &HashSet::from([0]), &folded_hit, false, true), Some(0));
     }
 
     #[test]

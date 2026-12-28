@@ -17,6 +17,7 @@ pub const TOGGLE_DOCK_KEY: &str = "cmd-j";
 pub const NEW_TERMINAL_KEY: &str = "cmd-t";
 pub const NEW_TERMINAL_ALIAS_KEY: Option<&str> = Some("ctrl-t");
 pub const FIND_IN_FILE_KEY: &str = "cmd-f";
+pub const SETTINGS_KEY: &str = "cmd-,";
 pub const REVEAL_LABEL: &str = "Reveal in Finder";
 
 pub fn canonicalize_path(path: &Path) -> std::io::Result<PathBuf> {

@@ -89,6 +89,10 @@ impl ListPanelState {
         self.auto_revealed_scope_set.insert(scope.to_owned())
     }
 
+    pub fn reset_auto_reveal(&mut self) {
+        self.auto_revealed_scope_set.clear();
+    }
+
     pub fn set_collapsed(&mut self, scope: &Path, path: &Path, collapsed: bool) {
         // Search exposes ancestors temporarily; actions there must not rewrite saved choices.
         if !self.query.is_empty() || self.is_collapsed(scope, path) == collapsed {
@@ -221,6 +225,16 @@ impl WorkspaceState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resetting_auto_reveal_allows_the_next_history_first_file() {
+        let scope = Path::new("/workspace");
+        let mut panel = ListPanelState::new(true, false);
+        assert!(panel.claim_auto_reveal(scope));
+        assert!(!panel.claim_auto_reveal(scope));
+        panel.reset_auto_reveal();
+        assert!(panel.claim_auto_reveal(scope));
+    }
 
     #[test]
     fn configured_view_modes_seed_isolated_workspace_tabs() {

@@ -27,6 +27,7 @@ pub const TOGGLE_DOCK_KEY: &str = "ctrl-j";
 pub const NEW_TERMINAL_KEY: &str = "ctrl-t";
 pub const NEW_TERMINAL_ALIAS_KEY: Option<&str> = None;
 pub const FIND_IN_FILE_KEY: &str = "ctrl-f";
+pub const SETTINGS_KEY: &str = "ctrl-,";
 pub const REVEAL_LABEL: &str = "Reveal in File Explorer";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 

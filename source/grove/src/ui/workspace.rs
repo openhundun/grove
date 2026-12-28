@@ -380,8 +380,9 @@ impl Grove {
                         })),
                 ),
             )
-            .child(self.cursor_meter.clone())
             .child(div().flex_1())
+            .child(self.cursor_meter.clone())
+            .child(div().w(px(SPACE_3)))
             .child(self.memory_meter.clone())
     }
 }

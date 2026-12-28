@@ -1,3 +1,7 @@
+use crate::AboutGrove;
+use crate::MinimizeWindow;
+use crate::OpenSettings;
+use crate::ZoomWindow;
 use crate::fs_watch;
 use crate::icon::view as icon_view;
 use crate::icon::{self};
@@ -359,6 +363,10 @@ pub struct CursorMeter {
     _observations: Vec<Subscription>,
 }
 
+fn cursor_position_label(line: usize, column: usize) -> String {
+    format!("{line}:{column}")
+}
+
 impl CursorMeter {
     fn new() -> Self {
         Self { label: None, watched: None, _observations: Vec::new() }
@@ -372,7 +380,7 @@ impl CursorMeter {
         self.watched = editor;
         let label = self.watched.as_ref().map(|editor| {
             let (line, column) = editor.read(cx).position();
-            format!("Ln {line}, Col {column}")
+            cursor_position_label(line, column)
         });
         if self.label != label {
             self.label = label;
@@ -381,7 +389,7 @@ impl CursorMeter {
         if let Some(editor) = self.watched.clone() {
             let subscription = cx.observe(&editor, |this, editor, cx| {
                 let (line, column) = editor.read(cx).position();
-                let label = Some(format!("Ln {line}, Col {column}"));
+                let label = Some(cursor_position_label(line, column));
                 if this.label != label {
                     this.label = label;
                     cx.notify();
@@ -395,7 +403,14 @@ impl CursorMeter {
 impl Render for CursorMeter {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         if let Some(label) = self.label.clone() {
-            div().id("cursor-position").role(Role::Label).pl(px(SPACE_1)).text_color(rgb(MUTED)).child(label).into_any_element()
+            div()
+                .id("cursor-position")
+                .role(Role::Label)
+                .aria_label(label.clone())
+                .pl(px(SPACE_1))
+                .text_color(rgb(MUTED))
+                .child(label)
+                .into_any_element()
         } else {
             div().into_any_element()
         }
@@ -425,13 +440,22 @@ impl Render for MemoryMeter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FindTarget {
     Preview,
+    Diff,
     Terminal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DiffFindHit {
+    side: DiffSide,
+    line: usize,
+    range: Range<usize>,
 }
 
 /// One hit in the detail surface.
 #[derive(Clone, Debug)]
 enum FindMatch {
     Preview(Range<usize>),
+    Diff { stretch: usize, hits: Vec<DiffFindHit> },
 }
 
 #[derive(Default)]
@@ -1343,6 +1367,14 @@ impl Grove {
             Mode::Changes => view.changes_tree.reveal_initial(selected.as_deref(), &mut view.state.changes_panel),
         };
         if revealed {
+            let row = match mode {
+                Mode::Files => view.files_tree.row_position(&view.state.files_panel, view.state.fs_file),
+                Mode::Changes => view.state.file.file_index().and_then(|index| view.changes_tree.row_position(&view.state.changes_panel, index)),
+            };
+            if let Some(row) = row {
+                let offset = usize::from(mode == Mode::Changes && matches!(view.state.history, HistorySelection::Commit(_)) && view.state.changes_panel.matches_query("COMMIT_MSG"));
+                view.file_scroll.scroll_to_item(row + offset, ScrollStrategy::Nearest);
+            }
             cx.notify();
         }
     }
@@ -1360,6 +1392,8 @@ impl Grove {
         if let Some(compare) = data.compare.clone() {
             view.compare_range = Some(compare);
         }
+        let previous_selected = view.selected_file.clone();
+        let history_changed = view.history_data.as_ref().is_none_or(|history| history.revision != data.revision);
         let selected = view
             .selected_file
             .as_ref()
@@ -1370,6 +1404,9 @@ impl Grove {
             // to its nearest surviving row instead of leaving a stale preview behind.
             view.state.file = FileSelection::File(selected);
             view.selected_file = data.file_list.get(selected).map(|file| file.path.clone());
+        }
+        if history_changed || view.selected_file != previous_selected {
+            view.state.changes_panel.reset_auto_reveal();
         }
         let Some(worktree) = view.selected_worktree.as_deref() else {
             return false;
@@ -2248,7 +2285,7 @@ impl Render for Grove {
             let row = if dock_visible { (height * self.state().row_ratio).clamp(90., height - 90.) } else { height };
             let bounds = self.body_bounds.clone();
             let lower = dock_visible.then(|| match self.state().dock_mode {
-                DockMode::History => (self.repositories(cx).into_any_element(), self.commits(window, cx).into_any_element()),
+                DockMode::History => (self.repositories(window, cx).into_any_element(), self.commits(window, cx).into_any_element()),
                 DockMode::Terminal => (self.sessions(cx), self.terminal_detail(cx)),
             });
             let (lower_left, lower_right) = lower.unzip();
@@ -2370,6 +2407,21 @@ impl Render for Grove {
                     this.open_find(window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                if !this.settings_open {
+                    this.open_settings(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &MinimizeWindow, window, _| window.minimize_window()))
+            .on_action(cx.listener(|_, _: &ZoomWindow, window, _| window.zoom_window()))
+            .on_action(cx.listener(|_, _: &AboutGrove, window, cx| {
+                let detail = format!("Version {}", env!("CARGO_PKG_VERSION"));
+                let prompt = window.prompt(PromptLevel::Info, "Grove", Some(&detail), &[PromptButton::ok("OK")], cx);
+                cx.spawn_in(window, async move |_, _| {
+                    let _ = prompt.await;
+                })
+                .detach();
+            }))
             .child(
                 FocusScope::new(&self.focus).root().size_full().child(
                     v_flex()
@@ -2431,11 +2483,18 @@ impl Render for Grove {
 mod tests {
     use super::WorkspaceView;
     use super::affected_worktree_paths;
+    use super::cursor_position_label;
     use super::deepest_worktree_path;
     use super::read_event_index;
     use crate::workspace_state::HistorySelection;
     use grove_core::data::{ReadEvent, RepositorySnapshot, Revision, WorkspaceSnapshot, WorktreeSnapshot};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn formats_cursor_position_with_colon_separator() {
+        assert_eq!(cursor_position_label(4, 14), "4:14");
+        assert_eq!(cursor_position_label(1, 1), "1:1");
+    }
 
     #[test]
     fn read_events_follow_identity_after_preceding_tab_closes() {

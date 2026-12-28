@@ -1,9 +1,13 @@
 //! Per-area typography and independent navigation panel spacing controls.
 //! Changes update a local snapshot immediately and emit `SettingsChange`; the
-//! owner applies and persists them. The page uses Ely's `SettingsLayout`,
-//! `SettingsSection`, `SettingsRow` and `SettingsSearch`; the owner supplies
-//! the controls, which are Ely's `NumberInput` and `Combobox`.
+//! owner applies and persists them. The page uses Ely's `SettingsSection`,
+//! `SettingsRow` and `SettingsSearch`; a local two-column shell keeps the
+//! search field aligned with the navigation column and separates it from the
+//! page with a visible border. The owner supplies the controls, which are Ely's
+//! `NumberInput` and `Combobox`.
 
+use crate::metrics::SPACE_3;
+use crate::metrics::SPACE_6;
 use crate::settings::FontTarget;
 use crate::settings::PanelSettings;
 use crate::settings::Settings;
@@ -13,10 +17,14 @@ use ely_core::forms::Choice;
 use ely_core::forms::Combobox;
 use ely_core::forms::NumberInput;
 use ely_core::forms::TextInput;
+use ely_core::lists::ListItem;
+use ely_core::lists::SelectableList;
+use ely_core::primitives::Icon;
 use ely_core::primitives::IconName;
 use ely_core::primitives::Severity;
+use ely_core::theme::ActiveTheme as _;
+use ely_core::theme::IconSize;
 use ely_settings::SettingEntry;
-use ely_settings::SettingsLayout;
 use ely_settings::SettingsRow;
 use ely_settings::SettingsSearch;
 use ely_settings::SettingsSection;
@@ -35,9 +43,11 @@ use gpui_kit::SharedString;
 use gpui_kit::Styled as _;
 use gpui_kit::WeakEntity;
 use gpui_kit::Window;
+use gpui_kit::base::h_flex;
 use gpui_kit::base::v_flex;
 use gpui_kit::div;
 use gpui_kit::px;
+use gpui_kit::rgb;
 
 const SECTION_LIST: [(FontTarget, &str, &str, &str); 9] = [
     (
@@ -94,6 +104,7 @@ const ROW_LIST: [(&str, &str, &[&str]); 4] = [
 ];
 
 const INDENT_ROW: (&str, &str, &[&str]) = ("tree-indent-width", "Tree indentation", &["indent", "tree", "navigation"]);
+const NAVIGATION_WIDTH: f32 = 224.0;
 
 pub(super) enum SettingsChange {
     Typography { target: FontTarget, value: Typography },
@@ -372,19 +383,37 @@ fn panel_settings_mut(settings: &mut Settings, target: FontTarget) -> Option<&mu
 impl Render for SettingsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().downgrade();
-        let sections = SECTION_LIST.iter().map(|(target, key, title, _)| (SharedString::from(*key), SharedString::from(*title), icon(*target)));
         let selected = self.selected.clone();
+        let page = SECTION_LIST
+            .iter()
+            .find(|(_, key, _, _)| self.selected == *key)
+            .map(|(target, key, title, description)| self.section(entity.clone(), *target, key, title, description, cx));
+        let muted = cx.theme().colors.fg_muted;
         let picked = entity.clone();
-        let layout = SettingsLayout::new("grove-settings-layout", sections, selected, move |key, _, cx| {
-            let Some(entity) = picked.upgrade() else {
-                return;
-            };
-            entity.update(cx, |this, cx| this.set_selected(key, cx));
-        });
-        let layout = match SECTION_LIST.iter().find(|(_, key, _, _)| self.selected == *key) {
-            Some((target, key, title, description)) => layout.page(self.section(entity.clone(), *target, key, title, description, cx)),
-            None => layout,
-        };
+        let picked_activate = entity.clone();
+        let nav_list = SECTION_LIST
+            .iter()
+            .fold(SelectableList::new("grove-settings-sections").selected([selected]), |list, (target, key, title, _)| {
+                list.row(
+                    *key,
+                    ListItem::new((ElementId::from("grove-settings-section"), *key), *title).leading(Icon::new(icon(*target)).size(IconSize::Sm).color(muted)),
+                )
+            })
+            .on_change(move |keys, _, cx| {
+                let Some(key) = keys.first() else {
+                    return;
+                };
+                let Some(entity) = picked.upgrade() else {
+                    return;
+                };
+                entity.update(cx, |this, cx| this.set_selected(key.as_ref(), cx));
+            })
+            .on_activate(move |key, _, cx| {
+                let Some(entity) = picked_activate.upgrade() else {
+                    return;
+                };
+                entity.update(cx, |this, cx| this.set_selected(key.as_ref(), cx));
+            });
         let picked = entity.clone();
         let search = SettingsSearch::new("grove-settings-search", Self::search_entries(), &self.search, move |key, _, cx| {
             let Some(entity) = picked.upgrade() else {
@@ -403,8 +432,24 @@ impl Render for SettingsPanel {
                     .as_ref()
                     .map(|error| div().child(Alert::new("grove-settings-error", Severity::Danger, "Settings could not be loaded").body(error.clone()))),
             )
-            .child(div().w(px(360.)).child(search))
-            .child(div().w_full().max_w(px(880.)).child(layout))
+            .child(
+                h_flex()
+                    .w_full()
+                    .max_w(px(880.))
+                    .child(
+                        v_flex()
+                            .w(px(NAVIGATION_WIDTH))
+                            .flex_shrink_0()
+                            .gap_4()
+                            .p(px(SPACE_3))
+                            .bg(rgb(super::SURFACE))
+                            .border_r_1()
+                            .border_color(rgb(super::BORDER))
+                            .child(search)
+                            .child(nav_list),
+                    )
+                    .child(div().flex_1().min_w_0().pl(px(SPACE_6)).children(page)),
+            )
     }
 }
 
